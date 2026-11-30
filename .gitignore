@@ -13,3 +13,10 @@ gemma-4-E2B*/
 
 hf-upload/
 *.safetensors
+
+# Turbo weights and local development files
+/turbo-distribution/
+__pycache__/
+.venv/
+*.pem
+*.key

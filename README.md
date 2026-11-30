@@ -1,10 +1,10 @@
 # gemma4-js
 
-> Release candidate: v1.0.0-rc3
+> WGSL Turbo release update (validated on Mac and iPhone)
 
 A from-scratch JavaScript port / runtime project for **Gemma 4 E2B-it**.
 
-This repository keeps four execution paths intentionally separate so the fast
+This repository keeps five execution paths intentionally separate so the fast
 browser runtime, readable TensorFlow.js references, and the dense Node.js
 reference can be studied independently.
 
@@ -52,12 +52,14 @@ custom-webgpu/
     Local Files OR Remote Hugging Face + Browser Cache
 ```
 
+The fifth path is `custom-webgpu-turbo/`: the independent optimized WGSL runtime, with BF16, INT8 and INT4 tied embedding/LM-head modes. See [WGSL Turbo](WGSL-TURBO.md).
+
 The implementations are **not** merged into a common model implementation on
 purpose.
 
 ## Recommended runtime
 
-For ordinary browser inference use:
+For optimized local or same-server inference, use `custom-webgpu-turbo/`. For the existing public remote distribution, the original runtime remains available:
 
 ```text
 custom-webgpu/
@@ -241,9 +243,7 @@ The model distribution is derived from:
 google/gemma-4-E2B-it-qat-w4a16-ct
 ```
 
-by Google DeepMind and is distributed separately on Hugging Face under Apache
-License 2.0. The Hugging Face model card documents the transformations applied
-to the checkpoint.
+by Google DeepMind and is distributed separately on Hugging Face. Consult the upstream model terms and the model card before redistributing weights; source-code licensing does not replace model terms. The model card documents the transformations applied to the checkpoint.
 
 See:
 
@@ -263,3 +263,7 @@ Before tagging a final `v1.0.0`, verify:
 - Browser TensorFlow.js WebGL original path still works.
 - Browser TensorFlow.js WebGL compact-distribution path still works.
 - Custom WebGPU Local mode still works.
+
+## Remote Turbo distribution
+
+Select **Remote / Hugging Face (Turbo)**, then INT8 or INT4. Default URL: `https://huggingface.co/NZM0/gemma-4-E2B-it-webgpu-turbo/resolve/main/`. Publish the matching HF release kit first. The old Remote BF16, Local and Bundled modes remain available. The tokenizer is served from the existing GitHub Pages tokenizer directory. Remote HTTP range/CORS behavior and mobile stability require live testing. Upstream Gemma 4 QAT weights are Apache-2.0; preserve upstream notices and mark modifications.

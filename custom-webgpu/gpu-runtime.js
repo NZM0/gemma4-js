@@ -1273,7 +1273,7 @@ fn bf(i:u32)->f32{let z=w[i>>1u];let sh=(i&1u)*16u;return bitcast<f32>(((z>>sh)&
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
  let r=g.x;if(r>=p.rows){return;}var acc=0.0;let b=r*p.in_dim;
  for(var k=0u;k<p.in_dim;k=k+1u){acc=acc+x[k]*bf(b+k);}
- let raw=acc*p.scale;out[p.out_offset+r]=tanh(raw/p.softcap)*p.softcap;
+ let raw=acc*p.scale;out[p.out_offset+r]=tanh(clamp(raw/p.softcap,-10.0,10.0))*p.softcap;
 }`;
 
 function pipeline(device, code, label) {

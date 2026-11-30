@@ -1,0 +1,1930 @@
+{
+  "version": "phase3e-1",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  "tests": [
+    {
+      "id": "E11 Reference BF16 buffer destroy balance",
+      "status": "PASS",
+      "details": {
+        "created": 17403,
+        "destroyed": 17403,
+        "live": 0,
+        "bytes": 0,
+        "remaining": []
+      }
+    },
+    {
+      "id": "GPU validation Reference BF16",
+      "status": "PASS",
+      "details": []
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 16,
+        "gpu": 102093,
+        "cpu": 102093,
+        "error": 0
+      }
+    },
+    {
+      "id": "E01 short logits",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.0001163482666015625,
+        "rmse": 0.00002534961130560377,
+        "relativeL2": 0.0000016973142085112508,
+        "cosine": 0.9999999999988853,
+        "bestA": 102093,
+        "bestB": 102093,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 4.411388397216797
+      }
+    },
+    {
+      "id": "E01 short hidden",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.0002899169921875,
+        "rmse": 0.000026131111399807538,
+        "relativeL2": 0.0000032798648818520822,
+        "cosine": 0.9999999999946736,
+        "bestA": 262,
+        "bestB": 262,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 66.48582077026367
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 511,
+        "gpu": 155122,
+        "cpu": 155122,
+        "error": 0
+      }
+    },
+    {
+      "id": "E06/E07 BF16 logits @511",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.0000743865966796875,
+        "rmse": 0.000017811336343148482,
+        "relativeL2": 0.0000014458352029338902,
+        "cosine": 0.9999999999990662,
+        "bestA": 155122,
+        "bestB": 155122,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 5.3113813400268555
+      }
+    },
+    {
+      "id": "E06/E07 BF16 hidden @511",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.000148773193359375,
+        "rmse": 0.00001766505378179983,
+        "relativeL2": 0.000004876054603950543,
+        "cosine": 0.9999999999881238,
+        "bestA": 262,
+        "bestB": 262,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 13.838354110717773
+      }
+    },
+    {
+      "id": "E08 cache layout",
+      "status": "PASS",
+      "details": {
+        "pos": 511,
+        "layout": [
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 512,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 512,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 511,
+            "capacity": 512,
+            "headDim": 512,
+            "sliding": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "E09 shared KV",
+      "status": "PASS",
+      "details": {
+        "pos": 511
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 512,
+        "gpu": 12705,
+        "cpu": 12705,
+        "error": 0
+      }
+    },
+    {
+      "id": "E06/E07 BF16 logits @512",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.0000966787338256836,
+        "rmse": 0.00001574247260986448,
+        "relativeL2": 0.0000010844242558809098,
+        "cosine": 0.999999999999367,
+        "bestA": 12705,
+        "bestB": 12705,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 12.872678995132446
+      }
+    },
+    {
+      "id": "E06/E07 BF16 hidden @512",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.000152587890625,
+        "rmse": 0.000016256941176864852,
+        "relativeL2": 0.000005321046898310104,
+        "cosine": 0.9999999999873682,
+        "bestA": 65,
+        "bestB": 65,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 28.768625259399414
+      }
+    },
+    {
+      "id": "E08 cache layout",
+      "status": "PASS",
+      "details": {
+        "pos": 512,
+        "layout": [
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 512,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 512,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 512,
+            "capacity": 512,
+            "headDim": 512,
+            "sliding": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "E09 shared KV",
+      "status": "PASS",
+      "details": {
+        "pos": 512
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 513,
+        "gpu": 20124,
+        "cpu": 20124,
+        "error": 0
+      }
+    },
+    {
+      "id": "E06/E07 BF16 logits @513",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.0000743865966796875,
+        "rmse": 0.00001740567648821707,
+        "relativeL2": 8.58745824963864e-7,
+        "cosine": 0.9999999999996882,
+        "bestA": 20124,
+        "bestB": 20124,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 9.643899321556091
+      }
+    },
+    {
+      "id": "E06/E07 BF16 hidden @513",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.0001220703125,
+        "rmse": 0.0000165435032566667,
+        "relativeL2": 0.0000047414393775413625,
+        "cosine": 0.9999999999887975,
+        "bestA": 65,
+        "bestB": 65,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 20.961759567260742
+      }
+    },
+    {
+      "id": "E08 cache layout",
+      "status": "PASS",
+      "details": {
+        "pos": 513,
+        "layout": [
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 513,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "E09 shared KV",
+      "status": "PASS",
+      "details": {
+        "pos": 513
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 638,
+        "gpu": 12705,
+        "cpu": 12705,
+        "error": 0
+      }
+    },
+    {
+      "id": "E06/E07 BF16 logits @638",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.00009250640869140625,
+        "rmse": 0.00002514292730311764,
+        "relativeL2": 0.000001702854479307313,
+        "cosine": 0.9999999999993299,
+        "bestA": 12705,
+        "bestB": 12705,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 12.886467695236206
+      }
+    },
+    {
+      "id": "E06/E07 BF16 hidden @638",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.00009393692016601562,
+        "rmse": 0.000015710084593768795,
+        "relativeL2": 0.000005125631161618689,
+        "cosine": 0.9999999999868707,
+        "bestA": 65,
+        "bestB": 65,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 27.30827522277832
+      }
+    },
+    {
+      "id": "E08 cache layout",
+      "status": "PASS",
+      "details": {
+        "pos": 638,
+        "layout": [
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 638,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "E09 shared KV",
+      "status": "PASS",
+      "details": {
+        "pos": 638
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 639,
+        "gpu": 20124,
+        "cpu": 20124,
+        "error": 0
+      }
+    },
+    {
+      "id": "E06/E07 BF16 logits @639",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.0000629425048828125,
+        "rmse": 0.000013690342634103825,
+        "relativeL2": 6.828393593425824e-7,
+        "cosine": 0.9999999999997108,
+        "bestA": 20124,
+        "bestB": 20124,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 9.689274311065674
+      }
+    },
+    {
+      "id": "E06/E07 BF16 hidden @639",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.00008296966552734375,
+        "rmse": 0.000014758000740097033,
+        "relativeL2": 0.000004244512784075663,
+        "cosine": 0.9999999999909955,
+        "bestA": 65,
+        "bestB": 65,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 23.560457229614258
+      }
+    },
+    {
+      "id": "E08 cache layout",
+      "status": "PASS",
+      "details": {
+        "pos": 639,
+        "layout": [
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 639,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "E09 shared KV",
+      "status": "PASS",
+      "details": {
+        "pos": 639
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 640,
+        "gpu": 528,
+        "cpu": 528,
+        "error": 0
+      }
+    },
+    {
+      "id": "E06/E07 BF16 logits @640",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.00008183717727661133,
+        "rmse": 0.0000267828513609086,
+        "relativeL2": 0.000002091629796084176,
+        "cosine": 0.9999999999993153,
+        "bestA": 528,
+        "bestB": 528,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 13.384161442518234
+      }
+    },
+    {
+      "id": "E06/E07 BF16 hidden @640",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.000080108642578125,
+        "rmse": 0.000012970175844453628,
+        "relativeL2": 0.000006461307832126989,
+        "cosine": 0.9999999999792746,
+        "bestA": 65,
+        "bestB": 65,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 7.630099296569824
+      }
+    },
+    {
+      "id": "E08 cache layout",
+      "status": "PASS",
+      "details": {
+        "pos": 640,
+        "layout": [
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "E09 shared KV",
+      "status": "PASS",
+      "details": {
+        "pos": 640
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 640,
+        "gpu": 528,
+        "cpu": 528,
+        "error": 0
+      }
+    },
+    {
+      "id": "E05 partitioned vs automatic block logits",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.000045299530029296875,
+        "rmse": 0.000013588637490165739,
+        "relativeL2": 0.0000010612143704394893,
+        "cosine": 0.9999999999996613,
+        "bestA": 528,
+        "bestB": 528,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 13.384161084890366
+      }
+    },
+    {
+      "id": "E05 partitioned vs automatic block hidden",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0.00004863739013671875,
+        "rmse": 0.0000064978576655380024,
+        "relativeL2": 0.000003237013606179664,
+        "cosine": 0.9999999999947702,
+        "bestA": 65,
+        "bestB": 65,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 7.630086898803711
+      }
+    },
+    {
+      "id": "E08 cache layout",
+      "status": "PASS",
+      "details": {
+        "pos": 640,
+        "layout": [
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 639,
+            "headDim": 256,
+            "sliding": true
+          },
+          {
+            "length": 640,
+            "capacity": 1024,
+            "headDim": 512,
+            "sliding": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "E09 shared KV",
+      "status": "PASS",
+      "details": {
+        "pos": 640
+      }
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 16,
+        "gpu": 102093,
+        "cpu": 102093,
+        "error": 0
+      }
+    },
+    {
+      "id": "E10 reset logits",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 102093,
+        "bestB": 102093,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 4.41136360168457
+      }
+    },
+    {
+      "id": "E10 reset hidden",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 262,
+        "bestB": 262,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 66.48546600341797
+      }
+    },
+    {
+      "id": "E11 Turbo BF16 buffer destroy balance",
+      "status": "PASS",
+      "details": {
+        "created": 5446,
+        "destroyed": 5446,
+        "live": 0,
+        "bytes": 0,
+        "remaining": []
+      }
+    },
+    {
+      "id": "GPU validation Turbo BF16",
+      "status": "PASS",
+      "details": []
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 16,
+        "gpu": 102093,
+        "cpu": 102093,
+        "error": 0
+      }
+    },
+    {
+      "id": "E02 INT8 logits",
+      "status": "MEASURED",
+      "details": {
+        "maxAbs": 0.1587991714477539,
+        "rmse": 0.02952069810232611,
+        "relativeL2": 0.0019765924958198367,
+        "cosine": 0.9999980627199992,
+        "bestA": 102093,
+        "bestB": 102093,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 4.41136360168457
+      }
+    },
+    {
+      "id": "E02 INT8 hidden",
+      "status": "MEASURED",
+      "details": {
+        "maxAbs": 0.0678253173828125,
+        "rmse": 0.005914986095547822,
+        "relativeL2": 0.0007424239050583015,
+        "cosine": 0.9999997798860897,
+        "bestA": 262,
+        "bestB": 262,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 66.48546600341797
+      }
+    },
+    {
+      "id": "E11 Turbo 8 buffer destroy balance",
+      "status": "PASS",
+      "details": {
+        "created": 1144,
+        "destroyed": 1144,
+        "live": 0,
+        "bytes": 0,
+        "remaining": []
+      }
+    },
+    {
+      "id": "GPU validation Turbo 8",
+      "status": "PASS",
+      "details": []
+    },
+    {
+      "id": "E04 GPU argmax",
+      "status": "PASS",
+      "details": {
+        "position": 16,
+        "gpu": 102093,
+        "cpu": 102093,
+        "error": 0
+      }
+    },
+    {
+      "id": "E03 INT4 logits",
+      "status": "MEASURED",
+      "details": {
+        "maxAbs": 2.4912919998168945,
+        "rmse": 0.41448480893970047,
+        "relativeL2": 0.027752309926470736,
+        "cosine": 0.9996184735426819,
+        "bestA": 102093,
+        "bestB": 102093,
+        "argmaxMatch": true,
+        "top10Overlap": 8,
+        "margin": 4.41136360168457
+      }
+    },
+    {
+      "id": "E03 INT4 hidden",
+      "status": "MEASURED",
+      "details": {
+        "maxAbs": 0.2397613525390625,
+        "rmse": 0.06308622149447009,
+        "relativeL2": 0.007918314288608588,
+        "cosine": 0.9999696580419449,
+        "bestA": 262,
+        "bestB": 262,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 66.48546600341797
+      }
+    },
+    {
+      "id": "E11 Turbo 4 buffer destroy balance",
+      "status": "PASS",
+      "details": {
+        "created": 1144,
+        "destroyed": 1144,
+        "live": 0,
+        "bytes": 0,
+        "remaining": []
+      }
+    },
+    {
+      "id": "GPU validation Turbo 4",
+      "status": "PASS",
+      "details": []
+    }
+  ],
+  "thresholds": {
+    "rmse": 0.01,
+    "maxAbs": 0.15
+  },
+  "fixture": {
+    "short": [
+      2,
+      105,
+      2364,
+      107,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      106,
+      107,
+      105,
+      4368,
+      107
+    ],
+    "sequence": [
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124,
+      528,
+      886,
+      13315,
+      236761,
+      155122,
+      12705,
+      20124
+    ],
+    "checkpoints": [
+      511,
+      512,
+      513,
+      638,
+      639,
+      640
+    ]
+  },
+  "started": "2026-11-29T04:49:36.425Z",
+  "completed": true,
+  "passed": true,
+  "finished": "2026-11-29T04:50:06.068Z"
+}

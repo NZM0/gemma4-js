@@ -15,8 +15,13 @@ gemma4-js/
 ├── browser-tfjs-webgl-original/
 ├── browser-tfjs-webgl-distribution/
 ├── custom-webgpu/
+├── custom-webgpu-turbo/        # optimized independent runtime and tests
+├── validation/                 # recorded Mac and iPhone results
+├── serve_bundled.py             # trusted-LAN HTTPS Range server
+├── WGSL-TURBO.md
+├── turbo-distribution/         # generated CORE without head + INT8/INT4; ignored
 ├── distribution-analysis/       # generated/diagnostic
 └── webgpu-distribution/         # local generated weights; not committed
 ```
 
-The four runtime paths are independent by design.
+The five runtime paths are independent by design.

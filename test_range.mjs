@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+globalThis.GPUBufferUsage = {};
+const { RangeFile } = await import('./custom-webgpu-turbo/bundled-loader.js');
+const size = 9 * 1024 * 1024;
+let requests = 0;
+globalThis.fetch = async (url, options) => {
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(options.headers.Range);
+    const start = Number(a), end = Number(b);
+    assert.ok(end-start+1 <= 4*1024*1024);
+    requests++;
+    return new Response(new Uint8Array(end-start+1).fill(start % 251), {status:206, headers:{'Content-Range':`bytes ${start}-${end}/${size}`}});
+};
+const f = new RangeFile('https://test.invalid/core',size);
+const data = new Uint8Array(await f.slice(5,size).arrayBuffer());
+assert.equal(data.length,size-5); assert.equal(requests,3);
+assert.equal(data[0],5); assert.equal(data[4*1024*1024],(5+4*1024*1024)%251);
+await assert.rejects(f.read(0,size+1));
+globalThis.fetch = async () => new Response(new Uint8Array(10),{status:200});
+await assert.rejects(f.read(0,10),/Range response invalid/);
+console.log('PASS bounded range assembly, bounds and HTTP 200 rejection');

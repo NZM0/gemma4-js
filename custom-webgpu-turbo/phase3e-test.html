@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gemma 4 Phase 3E</title><link rel="stylesheet" href="phase3e-test.css"></head>
+<body><main><h1>Gemma 4 — Phase 3E validation</h1><p>Local files only. Sequential model loading. No performance profiling.</p>
+<label>Original core.safetensors <input id="core" type="file"></label>
+<label>Original ple-w4 directory <input id="ple" type="file" webkitdirectory multiple></label>
+<label>Turbo distribution directory <input id="turbo" type="file" webkitdirectory multiple></label>
+<button id="run">Run combined validation</button> <button id="save" disabled>Save JSON report</button><pre id="log" aria-live="polite"></pre></main><script type="module" src="phase3e-test.js"></script></body></html>
