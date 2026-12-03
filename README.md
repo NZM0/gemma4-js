@@ -1,6 +1,6 @@
 # gemma4-js
 
-> WGSL Turbo release update (validated on Mac and iPhone)
+> WGSL Turbo Prefill update — December 2026 (INT8 validated on Mac and iPhone)
 
 A from-scratch JavaScript port / runtime project for **Gemma 4 E2B-it**.
 
@@ -76,6 +76,50 @@ No local model checkpoint is required.
 
 The same runtime retains **Local files** mode for offline use, research,
 modified weights, and debugging.
+
+## WGSL Turbo: optimized prefill
+
+The existing Turbo engine now supports opt-in prefill profiles without changing
+model weights, tokenizer, or the decode implementation. Legacy Turbo remains
+the default. In `custom-webgpu-turbo/`, select **Prefill profile** under Runtime.
+
+| Profile | Suggested use |
+| --- | --- |
+| Legacy Turbo (original) | Original behavior and regression baseline |
+| Wide (scalar accumulation) | Mac M4; exact logits in the tested INT8 fixture |
+| Dot4 | Vector accumulation with the standard tile |
+| Wide + Dot4 | iPhone 16e; fastest tested prefill profile |
+| Auto | Opt-in short-block device benchmark |
+| Custom | Individual supported prefill settings |
+
+On mobile, prefer the tested 32-token blocks and five-layer fences. Legacy
+uses 128-token blocks and no additional layer fences, which can be unstable
+with long mobile prompts. Dot4 changes FP32 accumulation order and may produce
+small numerical differences.
+
+### Measured prefill performance
+
+483-token synthetic fixture, INT8 tied head, 32-token blocks, fence 5 for both
+Legacy and optimized profiles, grouping off. Each long condition was measured
+once in fixed order. Bundled here means same-server HTTP range loading, not
+Cordova offline files.
+
+| Device / profile | Forward, Legacy → optimized | Excluding input preparation | Non-input speedup |
+| --- | ---: | ---: | ---: |
+| Mac M4 / Wide | 5.402 → 3.711 s | 4.091 → 2.450 s | 1.67× |
+| iPhone 16e / Wide | 94.791 → 73.918 s | 41.490 → 18.748 s | 2.21× |
+| iPhone 16e / WideDot4 | 92.542 → 62.171 s | 41.410 → 9.723 s | 4.26× |
+
+All three integration reports completed and passed. Wide matched Legacy logits
+exactly in these fixtures; WideDot4 passed tolerance checks and reproduced all
+eight greedy continuation IDs. These are targeted regression results, not a
+claim of universal bitwise equivalence or independent Google reference parity.
+Non-input time is not exclusive GPU time. Cordova performance, long-session
+stability and new INT4/BF16 integration parity have not been established.
+
+See [WGSL Turbo](WGSL-TURBO.md#prefill-profiles-december-2026) for configuration,
+raw reports, benchmark methodology and validation instructions. Prefix Cache
+across sessions is not included.
 
 ## Compact WebGPU distribution
 

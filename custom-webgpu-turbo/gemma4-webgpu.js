@@ -3,6 +3,10 @@ import {
     GPUOps,
     profileEncoder,
     profileGroup,
+    submitProfileEncoder,
+    setExecutionTest,
+    newExecutionStats,
+    setProfilePhase,
     GPUW4Linear,
     SafeFileReader,
     uploadF32,
@@ -10,7 +14,7 @@ import {
     readF32,
     topK,
     decodeArgmax,
-} from "./gpu-runtime.js?v=turbo-phase3d-vector";
+} from "./gpu-runtime.js?v=turbo-prefill-v2";
 
 const U=GPUBufferUsage;
 const HIDDEN=1536, PLE=256, LAYERS=35, HEADS=8, MAX_SEQ_DEFAULT=512;
@@ -168,6 +172,9 @@ export class Gemma4WebGPU {
         this.shared={};
         this.lmChunks=[];
         this.loaded=false;
+        this.prefillBlockSize = PREFILL_BLOCK;
+        this.prefillFenceEvery = 0;
+        this.prefillPassLimit = 0;
     }
 
     async load() {
@@ -319,7 +326,9 @@ export class Gemma4WebGPU {
             rows*HIDDEN
         );
         let act;
-        if (!probes && ops.canPair(linear.gate,linear.up,rows)) {
+        if (!probes && ops.canPrefillGate(linear.gate, linear.up, rows)) {
+            act = ops.prefillGate(encoder, linear.gate, linear.up, preFfw, rows, garbage);
+        } else if (!probes && ops.canPair(linear.gate,linear.up,rows)) {
             act=ops.pairedW4(encoder,linear.gate,linear.up,preFfw,rows,garbage,true);
         } else {
             const gate=probe("mlpGate", ops.w4(encoder,linear.gate,preFfw,rows,garbage), rows*s.intermediate);
@@ -356,16 +365,42 @@ export class Gemma4WebGPU {
     async forward(tokenIds,startPos,{diagnostic=false}={}) {
         if (!tokenIds.length || startPos+tokenIds.length>this.maxSeq) throw new Error("Invalid forward range");
         let last;
-        for(let offset=0;offset<tokenIds.length;offset+=PREFILL_BLOCK) {
+        for(let offset=0;offset<tokenIds.length;offset+=this.prefillBlockSize) {
             last?.destroy();
-            last=await this.forwardBlock(tokenIds.slice(offset,offset+PREFILL_BLOCK),startPos+offset,{diagnostic});
-            if(offset+PREFILL_BLOCK<tokenIds.length) await this.device.queue.onSubmittedWorkDone();
+            last=await this.forwardBlock(tokenIds.slice(offset,offset+this.prefillBlockSize),startPos+offset,{diagnostic});
+            if(offset+this.prefillBlockSize<tokenIds.length) await this.device.queue.onSubmittedWorkDone();
         }
         return last;
     }
-    async forwardBlock(tokenIds,startPos,{diagnostic=false}={}) {
+    async forwardBlock(tokenIds, startPos, options = {}) {
+        const ownStats = tokenIds.length > 1 && this.prefillPassLimit > 0 && !this.executionStats
+            ? newExecutionStats(this.prefillPassLimit) : null;
+        if (ownStats) {
+            this.executionStats = ownStats;
+            setExecutionTest(this.device, ownStats);
+        }
+        try {
+            return await this._forwardBlock(tokenIds, startPos, options);
+        } finally {
+            setProfilePhase(this.device, null, null);
+            if (ownStats) {
+                setExecutionTest(this.device, null);
+                this.executionStats = null;
+            }
+        }
+    }
+
+    async _forwardBlock(tokenIds,startPos,{diagnostic=false,measureCompute=false}={}) {
         if(!this.loaded) throw new Error("Model not loaded.");
+        const stats = this.executionStats;
+        const inputStart = stats ? performance.now() : 0;
+        setProfilePhase(this.device, "input", startPos);
         const rows=tokenIds.length, inp=await this.inputBuffers(tokenIds);
+        if (measureCompute) await this.device.queue.onSubmittedWorkDone();
+        if (stats) stats.inputMs += performance.now() - inputStart;
+
+        setProfilePhase(this.device, "forward", startPos);
+        const computeStart = measureCompute ? performance.now() : 0;
 
         // Top-level embedding + PLE projection.
         let encoder=profileEncoder(this.device, "Embedding and top PLE");
@@ -375,7 +410,7 @@ export class Gemma4WebGPU {
         const projectedScaled=this.ops.scale(encoder,projected,rows*35*PLE,1/Math.sqrt(HIDDEN),garbage);
         const perLayer=this.ops.pleMix(encoder,projectedScaled,this.pleNorm,inp.ple,rows,garbage);
         garbage.push(inp.embed,inp.ple,projected,projectedScaled);
-        this.device.queue.submit([encoder.finish()]);
+        submitProfileEncoder(this.device, encoder);
         this.ops.releaseAll(garbage);
 
         if (diagnostic) {
@@ -398,6 +433,7 @@ export class Gemma4WebGPU {
 
             const stageProbes = diagnostic && layer.i === 1 ? [] : null;
 
+            const encodeStart = stats ? performance.now() : 0;
             const next=this.encodeLayer(
                 encoder,
                 layer,
@@ -409,7 +445,8 @@ export class Gemma4WebGPU {
                 stageProbes
             );
 
-            this.device.queue.submit([encoder.finish()]);
+            if (stats) stats.layerEncodeMs += performance.now() - encodeStart;
+            submitProfileEncoder(this.device, encoder);
             hidden=next;
 
             if (stageProbes) {
@@ -433,7 +470,19 @@ export class Gemma4WebGPU {
                 }
             }
 
+            const releaseStart = stats ? performance.now() : 0;
             this.ops.releaseAll(garbage);
+            if (stats) stats.releaseMs += performance.now() - releaseStart;
+
+            // Opt-in benchmark safety fence; default behavior is unchanged.
+            if (rows > 1 && this.prefillFenceEvery > 0 && (layer.i + 1) % this.prefillFenceEvery === 0) {
+                const fenceStart = stats ? performance.now() : 0;
+                await this.device.queue.onSubmittedWorkDone();
+                if (stats) {
+                    stats.fences++;
+                    stats.fenceMs += performance.now() - fenceStart;
+                }
+            }
 
             if (diagnostic) {
                 const hiddenValues = await readF32(this.device, hidden, rows * HIDDEN);
@@ -460,9 +509,13 @@ export class Gemma4WebGPU {
         const last=createBuffer(this.device,HIDDEN*4,U.STORAGE|U.COPY_SRC|U.COPY_DST,"last-hidden");
         encoder.copyBufferToBuffer(final,(rows-1)*HIDDEN*4,last,0,HIDDEN*4);
         garbage.push(hidden,final);
-        this.device.queue.submit([encoder.finish()]);
+        submitProfileEncoder(this.device, encoder);
         this.ops.releaseAll(garbage);
 
+        if (measureCompute) {
+            await this.device.queue.onSubmittedWorkDone();
+            this.lastBlockComputeMs = performance.now() - computeStart;
+        }
         return last;
     }
     async logits(lastHidden,{diagnostic=false}={}) {
@@ -473,7 +526,7 @@ export class Gemma4WebGPU {
             if(this.headReader) this.ops.quantHeadChunk(encoder,lastHidden,c,logits,this.headReader.bits,garbage);
             else this.ops.headChunk(encoder,lastHidden,c.buffer,logits,c.start,c.rows,garbage);
         }
-        this.device.queue.submit([encoder.finish()]);
+        submitProfileEncoder(this.device, encoder);
         this.ops.releaseAll(garbage);
         const out=await readF32(this.device,logits,this.vocab);
         this.ops.release(logits);
@@ -505,7 +558,7 @@ export class Gemma4WebGPU {
                 else this.ops.headChunk(encoder,lastHidden,c.buffer,logits,c.start,c.rows,garbage);
             }
             result = this.ops.encodeArgmax(encoder,logits,this.vocab,garbage);
-            this.device.queue.submit([encoder.finish()]);
+            submitProfileEncoder(this.device, encoder);
             this.ops.releaseAll(garbage.splice(0));
             return decodeArgmax(await readF32(this.device,result,4),this.vocab);
         } finally {

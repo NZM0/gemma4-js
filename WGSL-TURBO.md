@@ -50,3 +50,82 @@ Implementation details and profiling notes are retained in `custom-webgpu-turbo/
 ## Remote Turbo distribution
 
 Select **Remote / Hugging Face (Turbo)**, then INT8 or INT4. Default URL: `https://huggingface.co/NZM0/gemma-4-E2B-it-webgpu-turbo/resolve/main/`. Publish the matching HF release kit first. The old Remote BF16, Local and Bundled modes remain available. The tokenizer is served from the existing GitHub Pages tokenizer directory. Remote HTTP range/CORS behavior and mobile stability require live testing. Upstream Gemma 4 QAT weights are Apache-2.0; preserve upstream notices and mark modifications.
+
+## Prefill profiles (December 2026)
+
+The Turbo runtime remains a single engine with the same model distribution, tokenizer, KV-cache layout and decode kernels. The default `Legacy Turbo` profile retains the original 8-row prefill, 128-token blocks, no additional layer fences and no pass grouping. The additional profiles remain opt-in for compatibility, including after the INT8 device-level integration tests.
+
+| Profile | Prefill tile | MLP fusion | Block | Fence | Grouping |
+| --- | --- | --- | --- | --- | --- |
+| Legacy | 8-row standard | Off | 128 | 0 | Off |
+| Wide | 16-row, K=32, N=32, scalar | On | 32 | 5 | Off |
+| Dot4 | 16-row, K=64, N=16, vector dot | On | 32 | 5 | Off |
+| WideDot4 | 16-row, K=32, N=32, vector dot | On | 32 | 5 | Off |
+
+Wide is recommended for the tested Mac M4 configuration; WideDot4 is recommended for the tested iPhone 16e configuration. Dot4 modes change floating-point accumulation order; they are not guaranteed bit-identical to scalar results. Custom allows supported combinations of row sharing, prefill fusion, Wide, Dot4, block size, fence interval and pass grouping. Fusion/Wide/Dot4 require 16-row tiles. Packed/Deep experimental variants remain in source for reproducibility but are not exposed as production profiles. Decode optimizations are unchanged. Do not select a large block or remove fences on mobile without testing: prior mobile GPU crashes occurred with larger workloads. Pass grouping is optional rather than default because the measured gain was small.
+
+Programmatic use (while the model is idle, after awaiting outstanding GPU work):
+
+```js
+import { applyPrefillProfile } from "./prefill-profile.js?v=turbo-prefill-v2";
+
+await applyPrefillProfile(model, "wideDot4");
+// Or: await applyPrefillProfile(model, "wide", { fusion: false, block: 32, fence: 5 });
+```
+
+The configuration API does not implicitly reset KV state. Switch profiles at a session boundary and call `model.resetCache()` before starting a new prompt. `Auto` is opt-in: the first eligible prompt provides 32 valid token IDs, and the runtime warms three candidates, then measures three compute-only samples per candidate in alternating order. It drains the input GPU work before timing the compute region. The median selects a candidate; the tuning resets the model cache and discards temporary outputs. This is a short-block heuristic, not a guarantee of the fastest long-context configuration. The browser UI persists only the selected mode, keyed by browser/adapter/precision when adapter identity is available; otherwise it remembers it for the current loaded model. Retune can be explicitly requested. If the device fails, reload and select a safer manual profile. No Prefix Cache is included in this update.
+
+The GPU profiler keeps its historical `spanMs` and `totalMs` fields but also reports `inputPassMs` and `forwardBlocks` (position, pass sum, first-to-last timestamp span). Input PLE dequantization can occur before the embedding read completes; the historical span can therefore include input wait and inter-block gaps. Neither a sum of GPU pass timestamps nor `forwardMs - inputMs` is a direct measurement of exclusive GPU execution time.
+
+### Integration gate
+
+Use `custom-webgpu-turbo/prefill-release-test.html` on Mac and iPhone. Model source can be Bundled (default, including HTTP Range transfer) or local file selection. Select INT8 and Wide for the Mac candidate; INT8 and WideDot4 for iPhone. Both profiles in the comparison use 32-token blocks and fence 5, including Legacy for a fair kernel comparison. One model load; the synthetic public fixture is 483 tokens extended to 640. Tests include legacy/optimized logits, compact argmax, 512/639 boundaries, shared KV, eight greedy continuation steps, deterministic reset/replay, one grouping toggle, separated GPU timestamp ranges, and tracked buffer disposal. Optional Auto exercises the tuning function on the GPU (extra short trials). Save the report, including on failure; checkpoints are also saved to browser storage where available.
+
+A complete run should report `completed: true`, `passed: true`, no FAIL/ERROR and zero live tracked buffers after dispose. This is a targeted regression suite against Legacy; existing independent Reference comparison results are not rerun by this page. INT4/BF16 can be selected if their distributions are available. The primary INT8 Mac/iPhone gate does not establish new INT4/BF16 parity or long-session thermal stability. The benchmark measures each long condition once, in fixed order, with CPU timing enabled and GPU timestamps disabled during the long trial. Reset preserves grown global cache allocations. The optimized profile may therefore start with larger allocated global KV than Legacy. The short timestamp trial is separate. Compare wall time and non-input timing, but do not extrapolate Safari network timings to Cordova without measurement.
+
+CPU/mocked regression tests: `node custom-webgpu-turbo/prefill-profile-test.mjs` plus existing Phase 3B, 3C, 3D, 3D-vector and 3D-profile scripts. The three INT8 browser integration runs below passed; Cordova regression and other precision configurations remain separate verification tasks. Legacy remains the default.
+
+
+### December 2026 integration results
+
+The root README summarizes the 483-token timing results. Raw reports:
+
+- [Mac M4, Chrome, Wide](validation/prefill-release-mac-wide.json): 79 PASS, 0 FAIL, Auto skipped; 3388 tracked buffers created and destroyed.
+- [iPhone 16e, Safari, Wide and Auto](validation/prefill-release-iphone-wide.json): 80 PASS, 0 FAIL; 3900 tracked buffers created and destroyed.
+- [iPhone 16e, Safari, WideDot4](validation/prefill-release-iphone-wide-dot4.json): 79 PASS, 0 FAIL, Auto skipped; 3388 tracked buffers created and destroyed.
+
+All report `completed: true`, `passed: true`, no GPU validation errors, and zero
+remaining tracked GPU buffers. In the WideDot4 long trial the 483-token logits
+RMSE was 7.305e-5; the largest absolute error among the logged WideDot4 logits
+comparisons was 2.060e-4. All eight greedy continuation tokens matched Legacy.
+The iPhone Auto trial selected WideDot4 (median 557 ms vs Dot4 775 ms and Wide
+1148 ms for 32 tokens, excluding input preparation). Mac Auto was not exercised.
+
+The separate timestamp trial on iPhone WideDot4 reported full span 2600.650 ms,
+forward-block span 547.272 ms and forward pass sum 560.244 ms. This supports the
+interpretation that the previous large span difference included time outside
+the forward-block interval; it does not establish exact GPU utilization. The
+pass sum exceeding the span also warrants caution in interpreting timestamps.
+
+A subsequent normal iPhone chat with INT8 WideDot4 completed model preload,
+16-token prefill, decode and stop-token handling. Cordova with the new kernels
+has not yet been benchmarked. Do not report the projected offline speed as a
+measured result.
+
+### Kernel constants versus runtime controls
+
+`prefill-profile.js` exposes rows (8/16/32), fusion, tile (standard/wide), dot4,
+block (16/32/64/128), fence (0/5/10/15) and grouping (0/4/32). Fusion, Wide and
+Dot4 require 16 rows. These controls select supported compiled configurations;
+not every combination has been validated on physical hardware.
+
+In `gpu-runtime.js`, the standard tile is K=64, N=16; Wide is K=32, N=32.
+Prefill tiled shaders use 128 invocations per workgroup. Variant shader source
+is generated from named K/N/vector/dot configurations in `PREFILL_VARIANTS`;
+workgroup size and related indexing, dispatch geometry and accumulator layout
+are not public arbitrary runtime knobs. Deep and Packed variants remain in
+experimental source but are not selectable via the public profile API.
+Dot4 also enables vector unpacking. Altering arbitrary tile dimensions or lane
+counts would require coordinated shader/dispatch changes and new parity and
+performance tests. The current Auto search chooses among three supported
+profiles, not arbitrary tile parameters.

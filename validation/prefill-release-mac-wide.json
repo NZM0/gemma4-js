@@ -1,0 +1,1623 @@
+{
+  "version": "prefill-release-v2",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  "profile": "wide",
+  "bits": 8,
+  "source": "bundled",
+  "fixture": [
+    2,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107,
+    2364,
+    155122,
+    12705,
+    20124,
+    528,
+    886,
+    13315,
+    236761,
+    107
+  ],
+  "tests": [
+    {
+      "id": "device",
+      "status": "INFO",
+      "details": {
+        "timestamp": true,
+        "workgroupMemory": 16384
+      }
+    },
+    {
+      "id": "legacy config",
+      "status": "INFO",
+      "details": {
+        "rows": 8,
+        "fusion": false,
+        "tile": "standard",
+        "dot4": false,
+        "block": 32,
+        "fence": 5,
+        "grouping": 0,
+        "profile": "legacy"
+      }
+    },
+    {
+      "id": "legacy begin @483",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "legacy 483-token timing",
+      "status": "MEASURED",
+      "details": {
+        "forwardMs": 5402.4000000003725,
+        "inputMs": 1311.4000000040978,
+        "nonInputMs": 4090.9999999962747,
+        "headMs": 11.5
+      }
+    },
+    {
+      "id": "legacy KV @483",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 17805312,
+        "allocatedBytes": 21995520
+      }
+    },
+    {
+      "id": "legacy shared KV @483",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @483",
+      "status": "PASS",
+      "details": {
+        "created": 110,
+        "reused": 12234,
+        "retainedBytes": 17789968,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy begin @511",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "legacy KV @511",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 18837504,
+        "allocatedBytes": 21995520
+      }
+    },
+    {
+      "id": "legacy shared KV @511",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @511",
+      "status": "PASS",
+      "details": {
+        "created": 147,
+        "reused": 12931,
+        "retainedBytes": 31523856,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy begin @512",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "legacy KV @512",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 18874368,
+        "allocatedBytes": 21995520
+      }
+    },
+    {
+      "id": "legacy shared KV @512",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @512",
+      "status": "PASS",
+      "details": {
+        "created": 173,
+        "reused": 13569,
+        "retainedBytes": 31752208,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy begin @513",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "legacy KV @513",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 18911232,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "legacy shared KV @513",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @513",
+      "status": "PASS",
+      "details": {
+        "created": 173,
+        "reused": 14233,
+        "retainedBytes": 31752208,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy begin @638",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "legacy KV @638",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23519232,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "legacy shared KV @638",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @638",
+      "status": "PASS",
+      "details": {
+        "created": 753,
+        "reused": 16577,
+        "retainedBytes": 33444880,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy begin @639",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "legacy KV @639",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23556096,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "legacy shared KV @639",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @639",
+      "status": "PASS",
+      "details": {
+        "created": 753,
+        "reused": 17241,
+        "retainedBytes": 33444880,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy begin @640",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "legacy KV @640",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23568384,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "legacy shared KV @640",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @640",
+      "status": "PASS",
+      "details": {
+        "created": 753,
+        "reused": 17905,
+        "retainedBytes": 33444880,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy generated IDs",
+      "status": "INFO",
+      "details": [
+        2364,
+        155122,
+        12705,
+        20124,
+        528,
+        886,
+        13315,
+        236761
+      ]
+    },
+    {
+      "id": "legacy KV @648",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23666688,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "legacy shared KV @648",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy scratch @648",
+      "status": "PASS",
+      "details": {
+        "created": 753,
+        "reused": 23217,
+        "retainedBytes": 33444880,
+        "live": 0
+      }
+    },
+    {
+      "id": "legacy reset lengths",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "legacy reset/replay",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 528,
+        "bestB": 528,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 11.226341247558594
+      }
+    },
+    {
+      "id": "wide config",
+      "status": "INFO",
+      "details": {
+        "rows": 16,
+        "fusion": true,
+        "tile": "wide",
+        "dot4": false,
+        "block": 32,
+        "fence": 5,
+        "grouping": 0,
+        "profile": "wide"
+      }
+    },
+    {
+      "id": "wide begin @483",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "wide 483-token timing",
+      "status": "MEASURED",
+      "details": {
+        "forwardMs": 3710.5,
+        "inputMs": 1260.300000000745,
+        "nonInputMs": 2450.199999999255,
+        "headMs": 10
+      }
+    },
+    {
+      "id": "wide logits @483",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 886,
+        "bestB": 886,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 11.502556085586548
+      }
+    },
+    {
+      "id": "wide KV @483",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 17805312,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @483",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @483",
+      "status": "PASS",
+      "details": {
+        "created": 935,
+        "reused": 35727,
+        "retainedBytes": 13071376,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide begin @511",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "wide logits @511",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 13315,
+        "bestB": 13315,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 7.874737620353699
+      }
+    },
+    {
+      "id": "wide KV @511",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 18837504,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @511",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @511",
+      "status": "PASS",
+      "details": {
+        "created": 968,
+        "reused": 36358,
+        "retainedBytes": 22676496,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide begin @512",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "wide logits @512",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 236761,
+        "bestB": 236761,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 10.021892547607422
+      }
+    },
+    {
+      "id": "wide KV @512",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 18874368,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @512",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @512",
+      "status": "PASS",
+      "details": {
+        "created": 994,
+        "reused": 36996,
+        "retainedBytes": 22904848,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide begin @513",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "wide logits @513",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 107,
+        "bestB": 107,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 3.1112308502197266
+      }
+    },
+    {
+      "id": "wide KV @513",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 18911232,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @513",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @513",
+      "status": "PASS",
+      "details": {
+        "created": 994,
+        "reused": 37660,
+        "retainedBytes": 22904848,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide begin @638",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "wide logits @638",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 236761,
+        "bestB": 236761,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 9.680093765258789
+      }
+    },
+    {
+      "id": "wide KV @638",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23519232,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @638",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @638",
+      "status": "PASS",
+      "details": {
+        "created": 1027,
+        "reused": 40271,
+        "retainedBytes": 32853008,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide begin @639",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "wide logits @639",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 107,
+        "bestB": 107,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 3.529569625854492
+      }
+    },
+    {
+      "id": "wide KV @639",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23556096,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @639",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @639",
+      "status": "PASS",
+      "details": {
+        "created": 1027,
+        "reused": 40935,
+        "retainedBytes": 32853008,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide begin @640",
+      "status": "INFO",
+      "details": {}
+    },
+    {
+      "id": "wide logits @640",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 2364,
+        "bestB": 2364,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 4.44318962097168
+      }
+    },
+    {
+      "id": "wide KV @640",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23568384,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @640",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @640",
+      "status": "PASS",
+      "details": {
+        "created": 1027,
+        "reused": 41599,
+        "retainedBytes": 32853008,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide greedy token 0",
+      "status": "PASS",
+      "details": {
+        "actual": 2364,
+        "expected": 2364
+      }
+    },
+    {
+      "id": "wide decode logits 0",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 155122,
+        "bestB": 155122,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 9.333510875701904
+      }
+    },
+    {
+      "id": "wide greedy token 1",
+      "status": "PASS",
+      "details": {
+        "actual": 155122,
+        "expected": 155122
+      }
+    },
+    {
+      "id": "wide decode logits 1",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 12705,
+        "bestB": 12705,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 9.675583481788635
+      }
+    },
+    {
+      "id": "wide greedy token 2",
+      "status": "PASS",
+      "details": {
+        "actual": 12705,
+        "expected": 12705
+      }
+    },
+    {
+      "id": "wide decode logits 2",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 20124,
+        "bestB": 20124,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 10.979943752288818
+      }
+    },
+    {
+      "id": "wide greedy token 3",
+      "status": "PASS",
+      "details": {
+        "actual": 20124,
+        "expected": 20124
+      }
+    },
+    {
+      "id": "wide decode logits 3",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 528,
+        "bestB": 528,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 13.040013551712036
+      }
+    },
+    {
+      "id": "wide greedy token 4",
+      "status": "PASS",
+      "details": {
+        "actual": 528,
+        "expected": 528
+      }
+    },
+    {
+      "id": "wide decode logits 4",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 886,
+        "bestB": 886,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 12.411970853805542
+      }
+    },
+    {
+      "id": "wide greedy token 5",
+      "status": "PASS",
+      "details": {
+        "actual": 886,
+        "expected": 886
+      }
+    },
+    {
+      "id": "wide decode logits 5",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 13315,
+        "bestB": 13315,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 9.000783920288086
+      }
+    },
+    {
+      "id": "wide greedy token 6",
+      "status": "PASS",
+      "details": {
+        "actual": 13315,
+        "expected": 13315
+      }
+    },
+    {
+      "id": "wide decode logits 6",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 236761,
+        "bestB": 236761,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 9.616146087646484
+      }
+    },
+    {
+      "id": "wide greedy token 7",
+      "status": "PASS",
+      "details": {
+        "actual": 236761,
+        "expected": 236761
+      }
+    },
+    {
+      "id": "wide decode logits 7",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 107,
+        "bestB": 107,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 3.5863914489746094
+      }
+    },
+    {
+      "id": "wide generated IDs",
+      "status": "INFO",
+      "details": [
+        2364,
+        155122,
+        12705,
+        20124,
+        528,
+        886,
+        13315,
+        236761
+      ]
+    },
+    {
+      "id": "wide KV @648",
+      "status": "PASS",
+      "details": {
+        "caches": 15,
+        "bytes": 23666688,
+        "allocatedBytes": 28286976
+      }
+    },
+    {
+      "id": "wide shared KV @648",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide scratch @648",
+      "status": "PASS",
+      "details": {
+        "created": 1027,
+        "reused": 46911,
+        "retainedBytes": 32853008,
+        "live": 0
+      }
+    },
+    {
+      "id": "wide reset lengths",
+      "status": "PASS",
+      "details": {}
+    },
+    {
+      "id": "wide reset/replay",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 528,
+        "bestB": 528,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 11.226341247558594
+      }
+    },
+    {
+      "id": "performance comparison",
+      "status": "MEASURED",
+      "details": {
+        "results": {
+          "legacy": {
+            "forwardMs": 5402.4000000003725,
+            "inputMs": 1311.4000000040978,
+            "nonInputMs": 4090.9999999962747,
+            "headMs": 11.5
+          },
+          "wide": {
+            "forwardMs": 3710.5,
+            "inputMs": 1260.300000000745,
+            "nonInputMs": 2450.199999999255,
+            "headMs": 10
+          }
+        },
+        "speedup": 1.4559762835198418,
+        "nonInputSpeedup": 1.6696596196218751
+      }
+    },
+    {
+      "id": "public grouping toggle",
+      "status": "PASS",
+      "details": {
+        "maxAbs": 0,
+        "rmse": 0,
+        "relativeL2": 0,
+        "cosine": 1,
+        "bestA": 528,
+        "bestB": 528,
+        "argmaxMatch": true,
+        "top10Overlap": 10,
+        "margin": 11.226341247558594
+      }
+    },
+    {
+      "id": "separate GPU timestamp phases",
+      "status": "PASS",
+      "details": {
+        "groups": {
+          "PLE row dequant": 0.065536,
+          "Embedding and top PLE": 4.980735999999999,
+          "Attention projections": 18.87436799999999,
+          "Attention core": 2.883583999999999,
+          "Attention output": 11.730943999999997,
+          "MLP": 98.04185600000005,
+          "Layer PLE": 4.784127999999995,
+          "Final norm": 0
+        },
+        "kernels": {
+          "ple-row-dequant": 0.065536,
+          "scale": 0.065536,
+          "w4-tiled-wide": 78.577664,
+          "ple-mix": 0.131072,
+          "rms": 1.9005440000000007,
+          "norm-rope": 1.1141120000000002,
+          "online-attention": 2.883583999999999,
+          "add-scale": 0.39321599999999995,
+          "w4-tiled-wide-gate": 56.164351999999994,
+          "gelu-ple": 0.065536
+        },
+        "totalMs": 141.3611520000003,
+        "spanMs": 181.20704,
+        "passes": 661,
+        "zeroPasses": 358,
+        "inputPassMs": 0.065536,
+        "forwardBlocks": [
+          {
+            "position": 0,
+            "passMs": 141.29561600000028,
+            "spanMs": 144.1792
+          }
+        ]
+      }
+    },
+    {
+      "id": "Auto live tuning",
+      "status": "SKIP",
+      "details": {
+        "reason": "optional extra trials"
+      }
+    },
+    {
+      "id": "buffer disposal balance",
+      "status": "PASS",
+      "details": {
+        "created": 3388,
+        "destroyed": 3388,
+        "live": 0,
+        "bytes": 0,
+        "remaining": []
+      }
+    },
+    {
+      "id": "GPU validation",
+      "status": "PASS",
+      "details": {
+        "validation": null,
+        "gpuErrors": []
+      }
+    }
+  ],
+  "completed": true,
+  "passed": true
+}

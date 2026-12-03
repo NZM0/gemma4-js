@@ -1,4 +1,4 @@
-import {GPUOps, validateShaders, uploadF32, uploadU32, readF32, decodeArgmax} from './gpu-runtime.js?v=turbo-phase3d';
+import {GPUOps, validateShaders, uploadF32, uploadU32, readF32, decodeArgmax} from './gpu-runtime.js?v=turbo-prefill-v2';
 const report=document.querySelector('#report');
 report.textContent='';
 const log=message=>{report.textContent+=message+'\n'; console.log(message);};

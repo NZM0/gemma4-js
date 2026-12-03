@@ -190,6 +190,30 @@
                 >
             </label>
 
+            <label>
+                Prefill profile
+                <select id="prefill-profile">
+                    <option value="legacy" selected>Legacy Turbo (original)</option>
+                    <option value="wide">Wide (scalar accumulation)</option>
+                    <option value="dot4">Dot4</option>
+                    <option value="wideDot4">Wide + Dot4</option>
+                    <option value="auto">Auto (benchmark on this device)</option>
+                    <option value="custom">Custom</option>
+                </select>
+                <small>Dot4 changes FP32 accumulation order. Auto tunes on the first suitable prompt.</small>
+            </label>
+            <div id="prefill-custom" hidden>
+                <label>Weight sharing rows <select id="pf-rows"><option>8</option><option selected>16</option><option>32</option></select></label>
+                <label><input id="pf-fusion" type="checkbox" checked> Prefill MLP Fusion</label>
+                <label>Tile <select id="pf-tile"><option value="standard">Standard</option><option value="wide">Wide</option></select></label>
+                <label><input id="pf-dot" type="checkbox"> Dot4</label>
+                <label>Block size <select id="pf-block"><option>16</option><option selected>32</option><option>64</option><option>128</option></select></label>
+                <label>Fence interval <select id="pf-fence"><option>0</option><option selected>5</option><option>10</option><option>15</option></select></label>
+                <label>Pass grouping <select id="pf-group"><option value="0">Off</option><option>4</option><option>32</option></select></label>
+                <small>Large blocks and reduced fences can cause mobile GPU failures.</small>
+            </div>
+            <label><input id="pf-retune" type="checkbox"> Ignore saved Auto result once</label>
+
             <label><input id="diagnostic" type="checkbox"> Detailed diagnostic (slow)</label>
             <label>
                 Max new tokens
@@ -324,7 +348,7 @@
 
 <script
     type="module"
-    src="./main.js?v=turbo-phase4-hf"
+    src="./main.js?v=turbo-prefill-v2"
 ></script>
 </body>
 </html>

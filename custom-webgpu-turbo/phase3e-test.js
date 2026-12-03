@@ -1,7 +1,7 @@
 import { compare, parity, fixture } from './phase3e-metrics.mjs';
-import { Gemma4WebGPU as Turbo } from './gemma4-webgpu.js?v=turbo-phase3d-vector';
+import { Gemma4WebGPU as Turbo } from './gemma4-webgpu.js?v=turbo-prefill-v2';
 import { Gemma4WebGPU as Reference } from '../custom-webgpu/gemma4-webgpu.js?v=0.1.1';
-import { CorePlusW4PleShardReader, readF32, validateShaders } from './gpu-runtime.js?v=turbo-phase3d-vector';
+import { CorePlusW4PleShardReader, readF32, validateShaders } from './gpu-runtime.js?v=turbo-prefill-v2';
 import { TurboHeadReader } from './head-reader.js?v=turbo-phase3d-vector';
 
 const $ = id => document.getElementById(id);

@@ -1,14 +1,15 @@
-import { loadBundled } from "./bundled-loader.js?v=phase4-hf";
+import { applyPrefillProfile, tunePrefillProfile } from "./prefill-profile.js?v=turbo-prefill-v2";
+import { loadBundled } from "./bundled-loader.js?v=turbo-prefill-v2";
 import { TurboHeadReader } from "./head-reader.js?v=turbo-phase3d-vector";
-import { validateShaders, GPUProfiler } from "./gpu-runtime.js?v=turbo-phase3d-vector";
+import { validateShaders, GPUProfiler } from "./gpu-runtime.js?v=turbo-prefill-v2";
 import {
     CorePlusRemoteW4PleReader,
     CorePlusW4PleShardReader
-} from "./gpu-runtime.js?v=turbo-phase3d-vector";
+} from "./gpu-runtime.js?v=turbo-prefill-v2";
 
 import {
     Gemma4WebGPU
-} from "./gemma4-webgpu.js?v=turbo-phase3d-vector";
+} from "./gemma4-webgpu.js?v=turbo-prefill-v2";
 
 import {
     Gemma4Tokenizer
@@ -32,6 +33,8 @@ const stopBtn = $("#stop");
 
 let model = null;
 let activeDevice = null;
+let adapterIdentity = null;
+let autoSession = null;
 let tokenizer = null;
 let reader = null;
 
@@ -115,6 +118,9 @@ async function requestGPU() {
         throw new Error("No WebGPU adapter.");
     }
 
+    const info = adapter.info;
+    adapterIdentity = info ? [info.vendor, info.architecture, info.device, info.description].join("|") : "";
+    autoSession = null;
     const timestampSupported = adapter.features.has("timestamp-query");
     const device = await adapter.requestDevice({
         requiredFeatures: profileRequested && timestampSupported ? ["timestamp-query"] : [],
@@ -397,6 +403,59 @@ loadBtn.onclick = async () => {
     }
 };
 
+function syncPrefillUi() {
+    const custom = $("#prefill-profile").value === "custom";
+    $("#prefill-custom").hidden = !custom;
+    const compatible = Number($("#pf-rows").value) === 16;
+    for (const id of ["#pf-fusion", "#pf-tile", "#pf-dot"]) $(id).disabled = !compatible;
+}
+$("#prefill-profile").onchange = syncPrefillUi;
+$("#pf-rows").onchange = syncPrefillUi;
+syncPrefillUi();
+
+async function configurePrefill(inputIds) {
+    const mode = $("#prefill-profile").value;
+    if (mode === "custom") {
+        const rows = Number($("#pf-rows").value);
+        await applyPrefillProfile(model, "wide", {
+            rows,
+            fusion: rows === 16 && $("#pf-fusion").checked,
+            tile: rows === 16 ? $("#pf-tile").value : "standard",
+            dot4: rows === 16 && $("#pf-dot").checked,
+            block: Number($("#pf-block").value),
+            fence: Number($("#pf-fence").value),
+            grouping: Number($("#pf-group").value)
+        });
+    } else if (mode === "auto") {
+        // Cache only a device/browser-specific choice; no model state is persisted.
+        const key = "gemma4-prefill-v2:" + JSON.stringify([navigator.userAgent, adapterIdentity, model.headReader?.bits ?? 0]);
+        const persistent = Boolean(adapterIdentity && adapterIdentity.replace(/\|/g, ""));
+        let selected = autoSession;
+        if (persistent && !selected) {
+            try { selected = localStorage.getItem(key); } catch (_) {}
+        }
+        if ($("#pf-retune").checked) selected = null;
+        if (!["wide", "dot4", "wideDot4"].includes(selected)) {
+            if (inputIds.length < 32) {
+                await applyPrefillProfile(model, "wide");
+                log("Auto: prompt too short for tuning; using Wide for this request.");
+                return;
+            }
+            setStatus("TUNING");
+            selected = (await tunePrefillProfile(model, inputIds, log)).mode;
+            autoSession = selected;
+            if (persistent) { try { localStorage.setItem(key, selected); } catch (_) {} }
+            $("#pf-retune").checked = false;
+            setStatus("GENERATING");
+        } else {
+            await applyPrefillProfile(model, selected);
+        }
+    } else {
+        await applyPrefillProfile(model, mode);
+    }
+    log("Prefill profile:", JSON.stringify(model.prefillProfile));
+}
+
 generateBtn.onclick = async () => {
     if (!model || !tokenizer) {
         return;
@@ -414,6 +473,7 @@ generateBtn.onclick = async () => {
     stopRequested = false;
 
     generateBtn.disabled = true;
+    loadBtn.disabled = true;
 
     stopBtn.disabled = false;
 
@@ -467,6 +527,9 @@ generateBtn.onclick = async () => {
                 `Prompt length ${inputIds.length} exceeds KV-cache capacity ${maxSeq}.`
             );
         }
+
+        await configurePrefill(inputIds);
+        if (stopRequested) { setStatus("STOPPED"); return; }
 
         const stopIds = tokenizer.stopTokenIds();
 
@@ -636,6 +699,7 @@ generateBtn.onclick = async () => {
     } finally {
         profiler?.dispose();
         generateBtn.disabled = false;
+        loadBtn.disabled = false;
 
         stopBtn.disabled = true;
     }

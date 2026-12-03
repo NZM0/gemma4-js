@@ -313,17 +313,8 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>) {
         });
 
         const enc = profileEncoder(device, "PLE row dequant");
-        const pass = timedPass(enc, "ple-row-dequant");
-
-        pass.setPipeline(pipeline);
-
-        pass.setBindGroup(0, bg);
-
-        pass.dispatchWorkgroups(Math.ceil(rowCount * this.width / 256));
-
-        pass.end();
-
-        device.queue.submit([enc.finish()]);
+        dispatchGrid(enc, pipeline, bg, Math.ceil(rowCount * this.width / 256), 1, "ple-row-dequant");
+        submitProfileEncoder(device, enc);
 
         // Submission order guarantees the following Gemma dispatches see the
         // dequantized buffer before these temporary upload buffers disappear.
@@ -383,12 +374,8 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>) {
             ],
         });
         const enc=profileEncoder(device, "PLE row dequant");
-        const pass=timedPass(enc, "ple-row-dequant");
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0,bg);
-        pass.dispatchWorkgroups(Math.ceil(ids.length*this.width/256));
-        pass.end();
-        device.queue.submit([enc.finish()]);
+        dispatchGrid(enc, pipeline, bg, Math.ceil(ids.length*this.width/256), 1, "ple-row-dequant");
+        submitProfileEncoder(device, enc);
 
         // queue order guarantees later model dispatches see the completed data.
         packedGpu.destroy();
@@ -1303,6 +1290,196 @@ fn main(@builtin(workgroup_id) g:vec3<u32>, @builtin(local_invocation_index) lan
     if (row < p.m && col < p.out_dim) { y[row * p.out_dim + col] = acc; }
 }`;
 
+// Experimental row tiling: retain 128 lanes and the original W tile.
+// Each lane accumulates 2 or 4 output rows, in the original K order.
+export function makePrefillTileShader(tileRows) {
+    if (![16, 32].includes(tileRows)) throw new Error("Unsupported prefill tile");
+    const count = tileRows / 8;
+    const parts = Array.from({length: count}, (_, i) => i);
+    return W4_TILED_SHADER
+        .replace("array<f32,512>", `array<f32,${tileRows * 64}>`)
+        .replace("g.y * 8u + lane / 16u", `g.y * ${tileRows}u + lane / 16u`)
+        .replace("var acc = 0.0;", parts.map(i => `var acc${i} = 0.0;`).join("\n    "))
+        .replace("i < 512u", `i < ${tileRows * 64}u`)
+        .replace("g.y * 8u + i / 64u", `g.y * ${tileRows}u + i / 64u`)
+        .replace("acc += xt[(lane / 16u) * 64u + k] * wt[(lane % 16u) * 64u + k];", ("let weight = wt[(lane % 16u) * 64u + k];\n            " + parts.map(i =>
+            `acc${i} += xt[(lane / 16u + ${i * 8}u) * 64u + k] * weight;`
+        ).join("\n            ")))
+        .replace("if (row < p.m && col < p.out_dim) { y[row * p.out_dim + col] = acc; }", parts.map(i =>
+            `if (row + ${i * 8}u < p.m && col < p.out_dim) { y[(row + ${i * 8}u) * p.out_dim + col] = acc${i}; }`
+        ).join("\n    "));
+}
+
+// Experimental 16-row Gate/Up fusion. Each lane owns two rows and one output.
+// Two independent W4 tiles share the same activation tile; no global intermediates.
+export const W4_TILED_GATE16_SHADER = /* wgsl */`
+struct P {
+    m:u32, in_dim:u32, out_dim:u32, packed_in:u32,
+    groups:u32, group_size:u32, words_per_group:u32, total:u32,
+};
+@group(0) @binding(0) var<storage,read> x:array<f32>;
+@group(0) @binding(1) var<storage,read> wg:array<u32>;
+@group(0) @binding(2) var<storage,read> sg:array<u32>;
+@group(0) @binding(3) var<storage,read> wu:array<u32>;
+@group(0) @binding(4) var<storage,read> su:array<u32>;
+@group(0) @binding(5) var<storage,read_write> y:array<f32>;
+@group(0) @binding(6) var<uniform> p:P;
+var<workgroup> xt:array<f32,1024>;
+var<workgroup> gt:array<f32,1024>;
+var<workgroup> ut:array<f32,1024>;
+
+fn activated(gate:f32, up:f32) -> f32 {
+    let z = 0.7978845608028654 * (gate + 0.044715 * gate * gate * gate);
+    let t = tanh(clamp(z, -10.0, 10.0));
+    let gelu = 0.5 * gate * (1.0 + t);
+    return gelu * up;
+}
+
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) g:vec3<u32>, @builtin(local_invocation_index) lane:u32) {
+    let row = g.y * 16u + lane / 16u;
+    let col = g.x * 16u + lane % 16u;
+    var ag0 = 0.0;
+    var ag1 = 0.0;
+    var au0 = 0.0;
+    var au1 = 0.0;
+    for (var base = 0u; base < p.in_dim; base += 64u) {
+        for (var i = lane; i < 1024u; i += 128u) {
+            let r = g.y * 16u + i / 64u;
+            let k = base + i % 64u;
+            var a = 0.0;
+            if (r < p.m && k < p.in_dim) { a = x[r * p.in_dim + k]; }
+            xt[i] = a;
+        }
+        let o = g.x * 16u + lane / 8u;
+        let wi = base / 8u + lane % 8u;
+        var wordG = 0u;
+        var wordU = 0u;
+        var scaleG = 0.0;
+        var scaleU = 0.0;
+        if (o < p.out_dim && wi < p.packed_in) {
+            wordG = wg[o * p.packed_in + wi];
+            wordU = wu[o * p.packed_in + wi];
+            let si = o * p.groups + wi / p.words_per_group;
+            scaleG = bitcast<f32>(((sg[si / 2u] >> ((si % 2u) * 16u)) & 65535u) << 16u);
+            scaleU = bitcast<f32>(((su[si / 2u] >> ((si % 2u) * 16u)) & 65535u) << 16u);
+        }
+        for (var j = 0u; j < 8u; j++) {
+            gt[lane * 8u + j] = f32(i32((wordG >> (4u * j)) & 15u) - 8) * scaleG;
+            ut[lane * 8u + j] = f32(i32((wordU >> (4u * j)) & 15u) - 8) * scaleU;
+        }
+        workgroupBarrier();
+        for (var k = 0u; k < 64u; k++) {
+            let a0 = xt[(lane / 16u) * 64u + k];
+            let a1 = xt[(lane / 16u + 8u) * 64u + k];
+            let weightG = gt[(lane % 16u) * 64u + k];
+            let weightU = ut[(lane % 16u) * 64u + k];
+            ag0 += a0 * weightG;
+            ag1 += a1 * weightG;
+            au0 += a0 * weightU;
+            au1 += a1 * weightU;
+        }
+        workgroupBarrier();
+    }
+    if (row < p.m && col < p.out_dim) {
+        y[row * p.out_dim + col] = activated(ag0, au0);
+    }
+    if (row + 8u < p.m && col < p.out_dim) {
+        y[(row + 8u) * p.out_dim + col] = activated(ag1, au1);
+    }
+}`;
+
+// Experimental prefill variants. All keep 16 input rows and 128 lanes.
+export const PREFILL_VARIANTS = Object.freeze({
+    packed: {k: 64, n: 16, vector: true, dot: false},
+    wide: {k: 32, n: 32, vector: false, dot: false},
+    deep: {k: 128, n: 8, vector: false, dot: false},
+    widePacked: {k: 32, n: 32, vector: true, dot: false},
+    deepPacked: {k: 128, n: 8, vector: true, dot: false},
+    dot4: {k: 64, n: 16, vector: true, dot: true},
+    wideDot4: {k: 32, n: 32, vector: true, dot: true}
+});
+
+export function makePrefillVariantShader(config, fused) {
+    const {k, n, vector, dot} = config;
+    const count = 16 * n / 128;
+    const words = n * k / 8;
+    const stride = 128 / n;
+    const header = (fused ? W4_TILED_GATE16_SHADER : W4_TILED_SHADER).split('var<workgroup> xt:')[0];
+    const weights = fused ? ['G', 'U'] : ['W'];
+    const declarations = weights.map(w => `var<workgroup> t${w}:array<f32,${n * k}>;`).join('\n');
+    const acc = weights.flatMap(w => Array.from({length: count}, (_, i) => `var a${w}${i} = 0.0;`)).join('\n    ');
+    const loads = weights.map(w => {
+        const weight = fused ? (w === 'G' ? 'wg' : 'wu') : 'w';
+        const scale = fused ? (w === 'G' ? 'sg' : 'su') : 's';
+        const unpack = vector ? `
+            for (var j = 0u; j < 8u; j += 4u) {
+                let shifts = vec4<u32>(j, j+1u, j+2u, j+3u) * 4u;
+                let q = vec4<f32>(vec4<i32>((vec4<u32>(word${w}) >> shifts) & vec4<u32>(15u)) - vec4<i32>(8));
+                let v = q * sc${w};
+                t${w}[i*8u+j] = v.x;
+                t${w}[i*8u+j+1u] = v.y;
+                t${w}[i*8u+j+2u] = v.z;
+                t${w}[i*8u+j+3u] = v.w;
+            }` : `
+            for (var j = 0u; j < 8u; j++) {
+                t${w}[i*8u+j] = f32(i32((word${w} >> (4u*j)) & 15u) - 8) * sc${w};
+            }`;
+        return `
+            var word${w} = 0u;
+            var sc${w} = 0.0;
+            if (o < p.out_dim && wi < p.packed_in) {
+                word${w} = ${weight}[o*p.packed_in+wi];
+                let si = o*p.groups + wi/p.words_per_group;
+                sc${w} = bitcast<f32>(((${scale}[si/2u] >> ((si%2u)*16u)) & 65535u) << 16u);
+            }
+            ${unpack}`;
+    }).join('\n');
+    const vec = (name, idx) => `vec4<f32>(${[0,1,2,3].map(i => `${name}[${idx}+${i}u]`).join(', ')})`;
+    const math = weights.map(w => {
+        const wi = `(lane % ${n}u)*${k}u + j`;
+        return `let weight${w} = ${dot ? vec('t'+w, wi) : `t${w}[${wi}]`};\n` + Array.from({length: count}, (_, i) => {
+            const xi = `(lane / ${n}u + ${i * stride}u)*${k}u + j`;
+            return `            a${w}${i} += ${dot ? `dot(${vec('xt', xi)}, weight${w})` : `xt[${xi}] * weight${w}`};`;
+        }).join('\n');
+    }).join('\n            ');
+    const store = Array.from({length: count}, (_, i) => {
+        const value = fused ? `activated(aG${i}, aU${i})` : `aW${i}`;
+        return `if (row + ${i * stride}u < p.m && col < p.out_dim) { y[(row+${i * stride}u)*p.out_dim+col] = ${value}; }`;
+    }).join('\n    ');
+    const activation = fused ? W4_TILED_GATE16_SHADER.split('fn activated(')[1].split('@compute')[0] : '';
+    return `${header}
+var<workgroup> xt:array<f32,${16*k}>;
+${declarations}
+${fused ? 'fn activated(' + activation : ''}
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) g:vec3<u32>, @builtin(local_invocation_index) lane:u32) {
+    let row = g.y * 16u + lane / ${n}u;
+    let col = g.x * ${n}u + lane % ${n}u;
+    ${acc}
+    for (var base = 0u; base < p.in_dim; base += ${k}u) {
+        for (var i = lane; i < ${16*k}u; i += 128u) {
+            let r = g.y*16u + i/${k}u;
+            let ki = base + i%${k}u;
+            var a = 0.0;
+            if (r < p.m && ki < p.in_dim) { a = x[r*p.in_dim+ki]; }
+            xt[i] = a;
+        }
+        for (var i = lane; i < ${words}u; i += 128u) {
+            let o = g.x*${n}u + i/${k/8}u;
+            let wi = base/8u + i%${k/8}u;
+            ${loads}
+        }
+        workgroupBarrier();
+        for (var j = 0u; j < ${k}u; j += ${dot ? 4 : 1}u) {
+            ${math}
+        }
+        workgroupBarrier();
+    }
+    ${store}
+}`;
+}
+
 // Each record is [maximum, minimum, lowest index attaining maximum, invalid count].
 // Float32 represents every token ID and count exactly at Gemma 4 vocabulary size.
 const ARGMAX_COMMON = /* wgsl */`
@@ -1819,6 +1996,8 @@ export class GPUProfiler {
     start() {
         if (activeProfiles.has(this.device)) throw new Error("Profiler already active");
         this.records = [];
+        this.phase = null;
+        this.position = null;
         activeProfiles.set(this.device, this);
     }
     stop() {
@@ -1827,7 +2006,7 @@ export class GPUProfiler {
     pass(encoder, group, label) {
         const index = this.records.length * 2;
         if (index + 1 >= this.capacity) throw new Error("Timestamp query capacity exceeded");
-        this.records.push({group, label});
+        this.records.push({group, label, phase: this.phase, position: this.position});
         return encoder.beginComputePass({timestampWrites: {
             querySet: this.querySet,
             beginningOfPassWriteIndex: index,
@@ -1858,9 +2037,16 @@ export class GPUProfiler {
     }
 }
 
+export function setProfilePhase(device, phase, position) {
+    const profiler = activeProfiles.get(device);
+    if (profiler) Object.assign(profiler, {phase, position});
+}
+
 export function summarizeTimestamps(records, ticks) {
     const groups = {}, kernels = {};
     let totalMs = 0, zeroPasses = 0;
+    const forward = new Map();
+    let inputPassMs = 0;
     for (let i = 0; i < records.length; i++) {
         const delta = ticks[2 * i + 1] - ticks[2 * i];
         if (delta < 0n) throw new Error("GPU timestamp order invalid");
@@ -1870,38 +2056,113 @@ export function summarizeTimestamps(records, ticks) {
         groups[group] = (groups[group] ?? 0) + ms;
         kernels[label] = (kernels[label] ?? 0) + ms;
         totalMs += ms;
+        if (records[i].phase === "input") inputPassMs += ms;
+        if (records[i].phase === "forward") {
+            const pos = records[i].position;
+            const entry = forward.get(pos) ?? {position: pos, first: ticks[2 * i], last: ticks[2 * i + 1], passMs: 0};
+            if (ticks[2 * i] < entry.first) entry.first = ticks[2 * i];
+            if (ticks[2 * i + 1] > entry.last) entry.last = ticks[2 * i + 1];
+            entry.passMs += ms;
+            forward.set(pos, entry);
+        }
     }
+    const forwardBlocks = [...forward.values()].map(x => ({position: x.position, passMs: x.passMs, spanMs: Number(x.last - x.first) / 1e6}));
     const span = ticks[ticks.length - 1] - ticks[0];
     if (span < 0n) throw new Error("GPU timestamp span invalid");
-    return {groups, kernels, totalMs, spanMs: Number(span) / 1e6, passes: records.length, zeroPasses};
+    return {groups, kernels, totalMs, spanMs: Number(span) / 1e6, passes: records.length, zeroPasses, inputPassMs, forwardBlocks};
 }
 
+// Experimental, opt-in execution instrumentation. No changes to default dispatch.
+const executionTests = new WeakMap();
+export function setExecutionTest(device, state = null) {
+    if (state) executionTests.set(device, state);
+    else executionTests.delete(device);
+}
+export function newExecutionStats(passLimit = 0) {
+    return {passLimit, encoders: 0, passes: 0, dispatches: 0, copies: 0,
+        submissions: 0, fences: 0, encoderMs: 0, passBeginMs: 0,
+        dispatchMs: 0, passEndMs: 0, copyMs: 0, finishMs: 0,
+        submitMs: 0, fenceMs: 0, inputMs: 0, layerEncodeMs: 0,
+        releaseMs: 0, blockWaitMs: 0};
+}
+function measured(stats, key, fn) {
+    const t = performance.now();
+    try { return fn(); }
+    finally { stats[key] += performance.now() - t; }
+}
+export function submitProfileEncoder(device, encoder) {
+    const stats = executionTests.get(device);
+    if (!stats) { device.queue.submit([encoder.finish()]); return; }
+    const command = measured(stats, "finishMs", () => encoder.finish());
+    measured(stats, "submitMs", () => device.queue.submit([command]));
+    stats.submissions++;
+}
 export function profileEncoder(device, group) {
-    const encoder = device.createCommandEncoder();
+    const stats = executionTests.get(device);
+    const encoder = stats ? measured(stats, "encoderMs", () => device.createCommandEncoder()) : device.createCommandEncoder();
     const profiler = activeProfiles.get(device);
-    if (profiler) profileEncoders.set(encoder, {profiler, group});
-    return encoder;
+    if (!stats) {
+        if (profiler) profileEncoders.set(encoder, {profiler, group});
+        return encoder;
+    }
+    stats.encoders++;
+    let pass = null, used = 0;
+    function close() {
+        if (!pass) return;
+        measured(stats, "passEndMs", () => pass.end());
+        pass = null;
+        used = 0;
+    }
+    const wrapper = {
+        copyBufferToBuffer(...args) {
+            close();
+            stats.copies++;
+            measured(stats, "copyMs", () => encoder.copyBufferToBuffer(...args));
+        },
+        finish() { close(); return encoder.finish(); },
+        run(pipe, bind, x, y, label) {
+            const state = profileEncoders.get(wrapper);
+            if (!pass) {
+                pass = measured(stats, "passBeginMs", () => profiler
+                    ? profiler.pass(encoder, state.group, stats.passLimit ? "grouped-dispatches" : label)
+                    : encoder.beginComputePass());
+                stats.passes++;
+            }
+            measured(stats, "dispatchMs", () => {
+                pass.setPipeline(pipe);
+                pass.setBindGroup(0, bind);
+                pass.dispatchWorkgroups(x, y);
+            });
+            stats.dispatches++;
+            used++;
+            if (!stats.passLimit || used >= stats.passLimit) close();
+        },
+        close,
+    };
+    profileEncoders.set(wrapper, {profiler, group, wrapper});
+    return wrapper;
 }
 
 export function profileGroup(encoder, group) {
     const state = profileEncoders.get(encoder);
-    if (state) state.group = group;
+    if (state) {
+        // Keep timestamp group attribution valid; without profiling, group freely.
+        if (state.profiler && state.group !== group) state.wrapper?.close();
+        state.group = group;
+    }
 }
 
-function timedPass(encoder, label) {
+function dispatchGrid(encoder, pipe, bind, x, y = 1, label = pipe.label) {
     const state = profileEncoders.get(encoder);
-    return state ? state.profiler.pass(encoder, state.group, label) : encoder.beginComputePass();
-}
-
-function dispatchGrid(encoder, pipe, bind, x, y=1) {
-    const pass=timedPass(encoder, pipe.label);
+    if (state?.wrapper) { state.wrapper.run(pipe, bind, x, y, label); return; }
+    const pass = state?.profiler ? state.profiler.pass(encoder, state.group, label) : encoder.beginComputePass();
     pass.setPipeline(pipe);
-    pass.setBindGroup(0,bind);
-    pass.dispatchWorkgroups(x,y);
+    pass.setBindGroup(0, bind);
+    pass.dispatchWorkgroups(x, y);
     pass.end();
 }
-function dispatch(encoder, pipe, bind, n, wg=128) {
-    const pass=timedPass(encoder, pipe.label);pass.setPipeline(pipe);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(Math.ceil(n/wg));pass.end();
+function dispatch(encoder, pipe, bind, n, wg = 128) {
+    dispatchGrid(encoder, pipe, bind, Math.ceil(n / wg));
 }
 
 export class GPUOps {
@@ -1912,6 +2173,13 @@ export class GPUOps {
         this.bindings = new BindCache(device);
         this.fusionEnabled = true;
         this.vectorEnabled = true;
+        this.prefillTileRows = 8;
+        this.prefillPipelines = new Map();
+        this.prefillVariants = new Map();
+        this.prefillVariant = null;
+        this.prefillGateEnabled = false;
+        this.prefillGatePipeline = null;
+        this.prefillGateDispatches = 0;
         this.fusedPairs = 0;
         this.fusedGates = 0;
         this.p={
@@ -1988,6 +2256,86 @@ export class GPUOps {
         garbage.push(partial);
         return result;
     }
+    async preparePrefillTile(tileRows) {
+        if (![8, 16, 32].includes(tileRows)) throw new Error("Invalid tile rows");
+        if (tileRows === 8 || this.prefillPipelines.has(tileRows)) return;
+        if (this.device.limits.maxComputeWorkgroupStorageSize < (tileRows * 64 + 1024) * 4) {
+            throw new Error("Insufficient workgroup memory");
+        }
+        const label = `w4-tiled-${tileRows}`;
+        const module = this.device.createShaderModule({code: makePrefillTileShader(tileRows), label});
+        const info = await module.getCompilationInfo();
+        const errors = info.messages.filter(m => m.type === "error");
+        if (errors.length) throw new Error(errors.map(m => m.message).join("; "));
+        const pipe = await this.device.createComputePipelineAsync({label, layout: "auto", compute: {module, entryPoint: "main"}});
+        this.prefillPipelines.set(tileRows, pipe);
+    }
+    async preparePrefillVariant(name) {
+        if (this.prefillVariants.has(name)) return;
+        const config = PREFILL_VARIANTS[name];
+        if (!config) throw new Error("Unknown prefill variant");
+        if ((16 + 2 * config.n) * config.k * 4 > this.device.limits.maxComputeWorkgroupStorageSize) {
+            throw new Error("Insufficient workgroup memory");
+        }
+        const pipes = {};
+        for (const fused of [false, true]) {
+            const label = `w4-tiled-${name}${fused ? "-gate" : ""}`;
+            const module = this.device.createShaderModule({code: makePrefillVariantShader(config, fused), label});
+            const info = await module.getCompilationInfo();
+            const errors = info.messages.filter(m => m.type === "error");
+            if (errors.length) throw new Error(errors.map(m => m.message).join("; "));
+            pipes[fused ? "gate" : "linear"] = await this.device.createComputePipelineAsync({
+                label, layout: "auto", compute: {module, entryPoint: "main"}
+            });
+        }
+        this.prefillVariants.set(name, {config, ...pipes});
+    }
+    setPrefillVariant(name = null) {
+        if (name !== null && !this.prefillVariants.has(name)) throw new Error("Prepare variant first");
+        this.prefillVariant = name === null ? null : this.prefillVariants.get(name);
+    }
+    async preparePrefillGate() {
+        if (this.prefillGatePipeline) return;
+        if (this.device.limits.maxComputeWorkgroupStorageSize < 12288) {
+            throw new Error("Insufficient workgroup memory for fused Gate/Up");
+        }
+        const label = "w4-tiled-gate-16";
+        const module = this.device.createShaderModule({code: W4_TILED_GATE16_SHADER, label});
+        const info = await module.getCompilationInfo();
+        const errors = info.messages.filter(m => m.type === "error");
+        if (errors.length) throw new Error(errors.map(m => m.message).join("; "));
+        this.prefillGatePipeline = await this.device.createComputePipelineAsync({
+            label, layout: "auto", compute: {module, entryPoint: "main"}
+        });
+    }
+    setPrefillGate(enabled) {
+        if (enabled && !this.prefillGatePipeline) throw new Error("Prepare fused Gate/Up first");
+        this.prefillGateEnabled = Boolean(enabled);
+    }
+    canPrefillGate(a, b, rows) {
+        return this.prefillGateEnabled && this.prefillGatePipeline &&
+            this.prefillTileRows === 16 && rows >= 16 &&
+            a.inDim === b.inDim && a.outDim === b.outDim &&
+            a.groupSize === b.groupSize && a.groups === b.groups;
+    }
+    prefillGate(encoder, a, b, x, rows, garbage) {
+        if (!this.canPrefillGate(a, b, rows)) throw new Error("Incompatible fused Gate/Up");
+        const y = this.emptyF32(rows * a.outDim, "prefill-fused-gelu");
+        const p = this.uintParams(garbage, new Uint32Array([
+            rows, a.inDim, a.outDim, a.inDim / 8, a.groups, a.groupSize,
+            a.groupSize / 8, rows * a.outDim
+        ]));
+        const variant = this.prefillVariant;
+        const pipe = variant?.gate ?? this.prefillGatePipeline;
+        const buffers = [x, a.packed, a.scales, b.packed, b.scales, y, p];
+        dispatchGrid(encoder, pipe, this.bindings.get(pipe, buffers), Math.ceil(a.outDim / (variant?.config.n ?? 16)), Math.ceil(rows / 16));
+        this.prefillGateDispatches++;
+        return y;
+    }
+    setPrefillTile(tileRows) {
+        if (tileRows !== 8 && !this.prefillPipelines.has(tileRows)) throw new Error("Prepare tile first");
+        this.prefillTileRows = tileRows;
+    }
     w4(encoder, linear, x, rows, garbage=null) {
         const y=this.emptyF32(rows*linear.outDim,`${linear.name}:out`);
         const p=this.params(garbage,32,d=>{
@@ -1995,8 +2343,12 @@ export class GPUOps {
             vals.forEach((v,i)=>d.setUint32(i*4,v,true));
         });
         const tiled = rows >= 8;
-        const pipe = tiled ? this.p.w4Tiled : (this.vectorEnabled ? this.p.w4Vector : this.p.w4);
-        dispatchGrid(encoder,pipe,this.bindings.get(pipe,[x,linear.packed,linear.scales,y,p]),Math.ceil(linear.outDim/16),tiled ? Math.ceil(rows/8) : rows);
+        const tileRows = this.prefillTileRows;
+        const variant = tiled && tileRows === 16 ? this.prefillVariant : null;
+        const pipe = tiled
+            ? (variant?.linear ?? (tileRows === 8 ? this.p.w4Tiled : this.prefillPipelines.get(tileRows)))
+            : (this.vectorEnabled ? this.p.w4Vector : this.p.w4);
+        dispatchGrid(encoder,pipe,this.bindings.get(pipe,[x,linear.packed,linear.scales,y,p]),Math.ceil(linear.outDim/(variant?.config.n ?? 16)),tiled ? Math.ceil(rows/tileRows) : rows);
         return y;
     }
     rms(encoder,x,rows,width,scale=null,garbage=null) {

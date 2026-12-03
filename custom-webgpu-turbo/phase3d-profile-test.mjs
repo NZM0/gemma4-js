@@ -6,7 +6,7 @@ const source = await readFile(new URL('./gpu-runtime.js', import.meta.url), 'utf
 const {GPUProfiler,profileEncoder,profileGroup,summarizeTimestamps} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const records = [{group:'MLP',label:'w4'},{group:'LM Head',label:'quant-head'},{group:'MLP',label:'w4'}];
 const ticks = new BigUint64Array([100n,1000100n,2000100n,5000100n,6000100n,8000100n]);
-assert.deepEqual(summarizeTimestamps(records,ticks),{groups:{MLP:3,'LM Head':3},kernels:{w4:3,'quant-head':3},totalMs:6,spanMs:8,passes:3,zeroPasses:0});
+assert.deepEqual(summarizeTimestamps(records,ticks),{groups:{MLP:3,'LM Head':3},kernels:{w4:3,'quant-head':3},totalMs:6,spanMs:8,passes:3,zeroPasses:0,inputPassMs:0,forwardBlocks:[]});
 assert.throws(()=>summarizeTimestamps([records[0]],new BigUint64Array([2n,1n])),/order/);
 assert.equal(summarizeTimestamps([records[0]],new BigUint64Array([2n,2n])).zeroPasses,1);
 console.log('PASS timestamp aggregation, nanoseconds to ms, zero duration and invalid order');
