@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Gemma 4 Turbo — Phase C Final — ordinary inference regression</title>
+    <link rel="stylesheet" href="phase3e-test.css">
+</head>
+<body>
+<main>
+    <h1>Gemma 4 Turbo — Phase C Final — ordinary inference regression</h1>
+    <p>Compare the exact Phase 2 engine against Phase 3 using only the ordinary resetCache / greedy API. Models are loaded sequentially, never together. Fixed synthetic prompt, identical profile, compact generation, full-logit checks and disposal accounting.</p>
+    <label>Optimized profile
+        <select id="profile">
+            <option value="wide" selected>Wide (Mac candidate)</option>
+            <option value="wideDot4">WideDot4 (iPhone candidate)</option>
+            <option value="legacy">Legacy arithmetic (32-token blocks / fence 5)</option>
+        </select>
+    </label>
+    <label>Head precision <select id="bits"><option selected>8</option><option>4</option><option>0</option></select></label>
+    <label>Model source <select id="source"><option value="bundled">Bundled / same server</option><option value="local">Local files</option></select></label>
+    <label>Local Turbo distribution directory (INT8 / INT4) <input id="turbo" type="file" webkitdirectory multiple></label>
+    <label>Local original CORE file (BF16 only) <input id="core" type="file"></label>
+    <label>Local PLE directory <input id="ple" type="file" webkitdirectory multiple></label>
+    <label>Measured runs per engine <select id="repeats"><option value="1" selected>1 (mobile / quick)</option><option value="2">2</option><option value="3">3</option></select></label>
+    <label>Engine order <select id="order"><option value="baseline">Phase 2 first</option><option value="candidate">Phase 3 first</option></select></label>
+    <button id="run">Run regression</button>
+    <button id="save">Save JSON report</button>
+    <pre id="log" aria-live="polite"></pre>
+</main>
+<script type="module" src="inference-regression.js?v=phase-c-final-1"></script>
+</body>
+</html>

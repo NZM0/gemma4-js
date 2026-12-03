@@ -16,6 +16,9 @@ import {
     decodeArgmax,
 } from "./gpu-runtime.js?v=turbo-prefill-v2";
 
+import { InferenceStates, commonPrefixLength } from "./inference-state.js?v=cache-state-b1";
+export { CacheBudgetError } from "./inference-state.js?v=cache-state-b1";
+
 const U=GPUBufferUsage;
 const HIDDEN=1536, PLE=256, LAYERS=35, HEADS=8, MAX_SEQ_DEFAULT=512;
 
@@ -129,11 +132,51 @@ async function loadLayer(device,reader,i,progress) {
 // Local ring retains the oldest key needed by a whole prefill block.
 const PREFILL_BLOCK = 128;
 class KVCache {
-    constructor(device,headDim,maxSeq,label,sliding) {
-        Object.assign(this,{device,headDim,maxSeq,label,sliding,length:0});
-        this.capacity = Math.min(maxSeq, sliding ? 512 + PREFILL_BLOCK - 1 : 512);
-        this.k = this.allocate(this.capacity,"k");
-        this.v = this.allocate(this.capacity,"v");
+    constructor(device, headDim, maxSeq, label, sliding, capacity = null) {
+        Object.assign(this, {device, headDim, maxSeq, label, sliding, length: 0, oldest: 0});
+        this.initialCapacity = Math.min(maxSeq, sliding ? 512 + PREFILL_BLOCK - 1 : 512);
+        this.capacity = capacity ?? this.initialCapacity;
+        this.k = this.allocate(this.capacity, "k");
+        try {
+            this.v = this.allocate(this.capacity, "v");
+        } catch (error) {
+            this.k.destroy();
+            throw error;
+        }
+    }
+    reset() {
+        this.length = 0;
+        this.oldest = 0;
+    }
+    canRewind(position) {
+        if (!Number.isInteger(position) || position < 0 || position > this.length) return false;
+        // Keep the entire preceding sliding window. Zero is a fresh reset.
+        return position === 0 || !this.sliding || Math.max(0, position - 512) >= this.oldest;
+    }
+    rewind(position) {
+        if (!this.canRewind(position)) throw new Error("KV rewind would access overwritten rows");
+        if (position === 0) this.reset();
+        else this.length = position;
+        // Do not decrease oldest on a nonzero rewind: overwritten rows stay lost.
+    }
+    emptyClone() {
+        return new KVCache(this.device, this.headDim, this.maxSeq, this.label + ":copy", this.sliding, this.capacity);
+    }
+    copyTo(encoder, target) {
+        if (target.device !== this.device || target.headDim !== this.headDim || target.capacity !== this.capacity || target.length !== 0 || target.sliding !== this.sliding) {
+            throw new Error("Incompatible KV copy target");
+        }
+        const stride = this.headDim * 4;
+        const count = this.length - this.oldest;
+        const offset = this.oldest % this.capacity;
+        const first = Math.min(count, this.capacity - offset);
+        for (const [source, destination] of [[this.k, target.k], [this.v, target.v]]) {
+            if (first) encoder.copyBufferToBuffer(source, offset * stride, destination, offset * stride, first * stride);
+            if (first < count) encoder.copyBufferToBuffer(source, 0, destination, 0, (count - first) * stride);
+        }
+        target.length = this.length;
+        target.oldest = this.oldest;
+        return count * stride * 2;
     }
     allocate(capacity,suffix) {
         return createBuffer(this.device,capacity*this.headDim*4,U.STORAGE|U.COPY_DST|U.COPY_SRC,`${this.label}:${suffix}`);
@@ -142,10 +185,18 @@ class KVCache {
         if(startPos!==this.length || startPos+rows>this.maxSeq || rows>PREFILL_BLOCK) throw new Error("Invalid KV append");
         if (!this.sliding && startPos+rows>this.capacity) {
             const capacity=Math.min(this.maxSeq,Math.max(this.capacity*2,startPos+rows));
-            const k=this.allocate(capacity,"k"), v=this.allocate(capacity,"v");
-            if(startPos) {
-                encoder.copyBufferToBuffer(this.k,0,k,0,startPos*this.headDim*4);
-                encoder.copyBufferToBuffer(this.v,0,v,0,startPos*this.headDim*4);
+            const k = this.allocate(capacity, "k");
+            let v;
+            try {
+                v = this.allocate(capacity, "v");
+                if (startPos) {
+                    encoder.copyBufferToBuffer(this.k, 0, k, 0, startPos * this.headDim * 4);
+                    encoder.copyBufferToBuffer(this.v, 0, v, 0, startPos * this.headDim * 4);
+                }
+            } catch (error) {
+                k.destroy();
+                v?.destroy();
+                throw error;
             }
             garbage.push(this.k,this.v);
             Object.assign(this,{k,v,capacity});
@@ -158,6 +209,7 @@ class KVCache {
             if(first<rows) encoder.copyBufferToBuffer(src,first*stride,dst,0,(rows-first)*stride);
         }
         this.length+=rows;
+        if (this.sliding) this.oldest = Math.max(this.oldest, this.length - this.capacity);
     }
     dispose(){this.k.destroy();this.v.destroy();}
 }
@@ -168,8 +220,13 @@ export class Gemma4WebGPU {
         if (!Number.isInteger(maxSeq) || maxSeq<1 || maxSeq>4096) throw new Error("maxSeq must be 1..4096");
         this.ops=new GPUOps(device);
         this.layers=[];
-        this.caches=[];
-        this.shared={};
+        this._states = new InferenceStates(this, layer => new KVCache(
+            this.device, layer.s.headDim, this.maxSeq, `layer${layer.i}`, !layer.s.full
+        ));
+        this._busy = false;
+        this._disposed = false;
+        this._deviceLost = null;
+        device.lost?.then(info => { this._deviceLost = info; });
         this.lmChunks=[];
         this.loaded=false;
         this.prefillBlockSize = PREFILL_BLOCK;
@@ -177,7 +234,39 @@ export class Gemma4WebGPU {
         this.prefillPassLimit = 0;
     }
 
+    get caches() { return this._states.active.caches; }
+    get shared() { return this._states.active.shared; }
+    get activeState() { return this._states.activeHandle; }
+    get defaultState() { return this._states.defaultHandle; }
+
+    _assertIdle() {
+        if (this._disposed) throw new Error("Model disposed");
+        if (this._busy) throw new Error("Inference engine busy; await the previous operation");
+        if (this._deviceLost) throw new Error("GPU device lost; reload the model");
+    }
+
+    async _exclusive(operation) {
+        this._assertIdle();
+        this._busy = true;
+        try {
+            return await operation();
+        } finally {
+            this._busy = false;
+        }
+    }
+
+    _assertLoaded() {
+        if (!this.loaded) throw new Error("Model not loaded.");
+    }
+
     async load() {
+        return this._exclusive(async () => {
+            if (this.loaded || this.layers.length) throw new Error("Model already loaded or partially loaded; dispose before retry");
+            return this._load();
+        });
+    }
+
+    async _load() {
         this.log("Loading top-level W4A16 projection...");
         this.topProj=await GPUW4Linear.load(
             this.device,this.reader,"model.language_model.per_layer_model_projection"
@@ -229,10 +318,178 @@ export class Gemma4WebGPU {
     }
 
     resetCache() {
-        for(const c of this.caches) if(c)c.length=0;
-        this.shared={};
+        this._assertIdle();
+        this._resetActiveCache();
+    }
+
+    _resetActiveCache() {
+        this._states.reset();
         this.ops.bindings.clear();
         this.ops.scratch.trim();
+    }
+
+    async createState() {
+        return this._exclusive(() => {
+            this._assertLoaded();
+            return this._states.create();
+        });
+    }
+
+    async activateState(state) {
+        return this._exclusive(async () => {
+            this._assertLoaded();
+            const start = performance.now();
+            await this._states.activate(state);
+            return {state, elapsedMs: performance.now() - start};
+        });
+    }
+
+    async cloneState(state = this.activeState) {
+        return this._exclusive(() => {
+            this._assertLoaded();
+            return this._states.clone(state);
+        });
+    }
+
+    async saveCache(state = this.activeState) {
+        return this._exclusive(() => {
+            this._assertLoaded();
+            return this._states.save(state);
+        });
+    }
+
+    async restoreCache(snapshot, {state = this.activeState} = {}) {
+        return this._exclusive(() => {
+            this._assertLoaded();
+            return this._states.restore(snapshot, state);
+        });
+    }
+
+    async releaseCache(handle) {
+        return this._exclusive(() => this._states.release(handle));
+    }
+
+    async releaseState(state) {
+        if (state?.kind !== "state") throw new Error("Expected state handle");
+        return this.releaseCache(state);
+    }
+
+    stateInfo(handle = this.activeState) {
+        this._assertIdle();
+        return this._states.info(handle);
+    }
+
+    stateSummary() {
+        this._assertIdle();
+        return this._states.summary();
+    }
+
+    setCacheBudget(bytes = Infinity) {
+        this._assertIdle();
+        this._assertLoaded();
+        this._states.setBudget(bytes);
+    }
+
+    canRewindCache(position) {
+        this._assertIdle();
+        this._assertLoaded();
+        return this._states.canRewind(position);
+    }
+
+    async rewindCache(position) {
+        return this._exclusive(async () => {
+            this._assertLoaded();
+            const start = performance.now();
+            if (!this._states.canRewind(position)) throw new Error("Cannot rewind: required KV has been overwritten or state is invalid");
+            await this.device.queue.onSubmittedWorkDone();
+            this._states.rewind(position);
+            return {position, elapsedMs: performance.now() - start};
+        });
+    }
+
+    _cacheSignature(diagnostic) {
+        const ops = this.ops;
+        return JSON.stringify({
+            block: this.prefillBlockSize,
+            rows: ops.prefillTileRows,
+            variant: ops.prefillVariant?.config ?? null,
+            gate: ops.prefillGateEnabled,
+            fusion: ops.fusionEnabled,
+            vector: ops.vectorEnabled,
+            diagnostic: Boolean(diagnostic)
+        });
+    }
+
+    _validateForward(tokenIds, startPos) {
+        this._assertLoaded();
+        const state = this._states.active;
+        this._states.assertValid(state);
+        if (!Number.isInteger(startPos) || startPos !== state.tokens.length || !tokenIds.length ||
+            startPos + tokenIds.length > this.maxSeq || !Array.from(tokenIds).every(id => Number.isInteger(id) && id >= 0 && id < this.vocab)) {
+            throw new Error("Invalid forward range or token IDs");
+        }
+    }
+
+    async _prepareCachedRange(tokenIds, state, diagnostic, needsLogits) {
+        this._assertLoaded();
+        const ids = Array.from(tokenIds);
+        if (!ids.length || ids.length > this.maxSeq || ids.some(id => !Number.isInteger(id) || id < 0 || id >= this.vocab)) {
+            throw new Error("Invalid cached prefill input");
+        }
+        const previous = this._states.get(this._states.states, state);
+        const matchStart = performance.now();
+        const matched = commonPrefixLength(previous.tokens, ids);
+        const matchMs = performance.now() - matchStart;
+        const switchStart = performance.now();
+        await this._states.activate(state);
+        const switchMs = performance.now() - switchStart;
+        let reused = Math.min(matched, ids.length - (needsLogits ? 1 : 0));
+        let fallback = null;
+        if (!this._states.isValid(previous)) fallback = "invalid-state";
+        else if (previous.tokens.length && previous.signature !== this._cacheSignature(diagnostic)) fallback = "profile-changed";
+        else if (reused && !this._states.canRewind(reused)) fallback = "ring-overwritten";
+        else if (!reused) fallback = "no-reusable-prefix";
+        const rewindStart = performance.now();
+        if (fallback) {
+            reused = 0;
+            this._resetActiveCache();
+        } else if (reused !== previous.tokens.length) {
+            await this.device.queue.onSubmittedWorkDone();
+            this._states.rewind(reused);
+        }
+        const rewindMs = performance.now() - rewindStart;
+        return {ids, metrics: {matched, reused, computed: ids.length - reused, fallback, matchMs, switchMs, rewindMs}};
+    }
+
+    // Materialize a reusable prefix without running the LM head. Full hits need
+    // no additional transformer work. The caller supplies actual token IDs.
+    async preparePrefix(tokenIds, {state = this.activeState, diagnostic = false} = {}) {
+        return this._exclusive(async () => {
+            const start = performance.now();
+            const {ids, metrics} = await this._prepareCachedRange(tokenIds, state, diagnostic, false);
+            const forwardStart = performance.now();
+            let hidden;
+            try {
+                if (metrics.computed) hidden = await this._forward(ids.slice(metrics.reused), metrics.reused, {diagnostic});
+                await this.device.queue.onSubmittedWorkDone();
+            } finally {
+                hidden?.destroy();
+            }
+            return {...metrics, forwardMs: performance.now() - forwardStart, totalMs: performance.now() - start};
+        });
+    }
+
+    // Full rendered/tokenized prompt, not a textual substring. An identical prompt
+    // recomputes its final token so the existing LM-head path needs no saved hidden state.
+    async prefillWithCache(tokenIds, {state = this.activeState, diagnostic = false, compact = false} = {}) {
+        return this._exclusive(async () => {
+            const start = performance.now();
+            const {ids, metrics} = await this._prepareCachedRange(tokenIds, state, diagnostic, true);
+            const forwardStart = performance.now();
+            const result = await this._greedy(ids.slice(metrics.reused), metrics.reused, {diagnostic, compact});
+            const forwardAndHeadMs = performance.now() - forwardStart;
+            return {...result, cache: {...metrics, forwardAndHeadMs, totalMs: performance.now() - start}};
+        });
     }
 
     async inputBuffers(tokenIds) {
@@ -362,17 +619,57 @@ export class Gemma4WebGPU {
         trash(ffwResidual);trash(pn);
         return out;
     }
-    async forward(tokenIds,startPos,{diagnostic=false}={}) {
-        if (!tokenIds.length || startPos+tokenIds.length>this.maxSeq) throw new Error("Invalid forward range");
+    async forward(tokenIds, startPos, options = {}) {
+        return this._exclusive(() => this._forward(tokenIds, startPos, options));
+    }
+    async _forward(tokenIds,startPos,{diagnostic=false}={}) {
+        this._validateForward(tokenIds, startPos);
         let last;
-        for(let offset=0;offset<tokenIds.length;offset+=this.prefillBlockSize) {
-            last?.destroy();
-            last=await this.forwardBlock(tokenIds.slice(offset,offset+this.prefillBlockSize),startPos+offset,{diagnostic});
-            if(offset+this.prefillBlockSize<tokenIds.length) await this.device.queue.onSubmittedWorkDone();
+        if (!Number.isInteger(this.prefillBlockSize) || this.prefillBlockSize < 1 || this.prefillBlockSize > PREFILL_BLOCK) {
+            throw new Error("Invalid prefill block size");
         }
-        return last;
+        try {
+            for (let offset = 0; offset < tokenIds.length; offset += this.prefillBlockSize) {
+                last?.destroy();
+                last = null;
+                last = await this._trackedBlock(tokenIds.slice(offset, offset + this.prefillBlockSize), startPos + offset, {diagnostic});
+                if (offset + this.prefillBlockSize < tokenIds.length) {
+                    try {
+                        await this.device.queue.onSubmittedWorkDone();
+                    } catch (error) {
+                        this._states.active.valid = false;
+                        throw error;
+                    }
+                }
+            }
+            return last;
+        } catch (error) {
+            last?.destroy();
+            throw error;
+        }
     }
     async forwardBlock(tokenIds, startPos, options = {}) {
+        return this._exclusive(() => this._trackedBlock(tokenIds, startPos, options));
+    }
+    async _trackedBlock(tokenIds, startPos, options = {}) {
+        const ids = Array.from(tokenIds);
+        this._validateForward(ids, startPos);
+        if (ids.length > PREFILL_BLOCK) throw new Error("Invalid forward block size");
+        this._states.ensureGrowth(startPos + ids.length);
+        const state = this._states.active;
+        const signature = this._cacheSignature(options.diagnostic);
+        try {
+            const hidden = await this._runBlock(ids, startPos, options);
+            state.tokens.push(...ids);
+            state.signature = startPos === 0 || state.signature === signature ? signature : null;
+            return hidden;
+        } catch (error) {
+            // A partially executed block cannot be rolled back by changing lengths.
+            state.valid = false;
+            throw error;
+        }
+    }
+    async _runBlock(tokenIds, startPos, options = {}) {
         const ownStats = tokenIds.length > 1 && this.prefillPassLimit > 0 && !this.executionStats
             ? newExecutionStats(this.prefillPassLimit) : null;
         if (ownStats) {
@@ -518,7 +815,10 @@ export class Gemma4WebGPU {
         }
         return last;
     }
-    async logits(lastHidden,{diagnostic=false}={}) {
+    async logits(lastHidden, options = {}) {
+        return this._exclusive(() => this._logits(lastHidden, options));
+    }
+    async _logits(lastHidden,{diagnostic=false}={}) {
         const logits=this.ops.emptyF32(this.vocab,"logits");
         const encoder=profileEncoder(this.device, "LM Head");
         const garbage=[];
@@ -548,6 +848,9 @@ export class Gemma4WebGPU {
         return out;
     }
     async compactLogits(lastHidden) {
+        return this._exclusive(() => this._compactLogits(lastHidden));
+    }
+    async _compactLogits(lastHidden) {
         const logits = this.ops.emptyF32(this.vocab,"logits");
         const encoder = profileEncoder(this.device, "LM Head");
         const garbage = [];
@@ -568,7 +871,11 @@ export class Gemma4WebGPU {
         }
     }
 
-    async greedy(
+    async greedy(tokenIds, startPos, options = {}) {
+        return this._exclusive(() => this._greedy(tokenIds, startPos, options));
+    }
+
+    async _greedy(
         tokenIds,
         startPos,
         {
@@ -577,7 +884,7 @@ export class Gemma4WebGPU {
         } = {}
     ) {
         const t0 = performance.now();
-        const h = await this.forward(
+        const h = await this._forward(
             tokenIds,
             startPos,
             {
@@ -589,11 +896,11 @@ export class Gemma4WebGPU {
         const t1=performance.now();
         try {
             if (compact && !diagnostic) {
-                const result=await this.compactLogits(h);
+                const result=await this._compactLogits(h);
                 result.timing={forwardHostMs:t1-t0,headAndQueueWaitMs:performance.now()-t1};
                 return result;
             }
-            l = await this.logits(h,{diagnostic});
+            l = await this._logits(h,{diagnostic});
         } finally {
             h.destroy();
         }
@@ -623,20 +930,24 @@ export class Gemma4WebGPU {
         let bytes=0, allocatedBytes=0, caches=0;
         for(const c of this.caches) if(c) {
             caches++;
-            bytes+=Math.min(c.length,c.capacity)*c.headDim*4*2;
+            bytes+=(c.length-c.oldest)*c.headDim*4*2;
             allocatedBytes+=c.capacity*c.headDim*4*2;
         }
         return {caches,bytes,allocatedBytes};
     }
 
     dispose() {
+        if (this._disposed) return;
+        if (this._busy) throw new Error("Inference engine busy; await the previous operation");
+        this._disposed = true;
+        this.loaded = false;
         this.topProj?.dispose();
         this.pleNorm?.destroy();this.finalNorm?.destroy();
         for(const l of this.layers) {
             for(const x of Object.values(l.linear)) x.dispose();
             for(const x of Object.values(l.norm)) x?.destroy?.();
         }
-        for(const c of this.caches) c?.dispose();
+        this._states.dispose();
         for(const c of this.lmChunks) { c.buffer?.destroy(); c.packed?.destroy(); c.scales?.destroy(); }
         this.ops.dispose();
     }

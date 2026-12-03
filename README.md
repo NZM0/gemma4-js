@@ -118,8 +118,16 @@ Non-input time is not exclusive GPU time. Cordova performance, long-session
 stability and new INT4/BF16 integration parity have not been established.
 
 See [WGSL Turbo](WGSL-TURBO.md#prefill-profiles-december-2026) for configuration,
-raw reports, benchmark methodology and validation instructions. Prefix Cache
-across sessions is not included.
+raw reports, benchmark methodology and validation instructions.
+
+## Inference state reuse (December 2026)
+
+The Turbo engine now exposes opt-in independent inference states, GPU-resident
+snapshots, safe rewind and exact-token prefix reuse. The chat UI still uses
+the ordinary single-state reset/greedy path. No model or WGSL kernel changes.
+See [API and state semantics](custom-webgpu-turbo/INFERENCE-STATE-PHASE-B.md)
+and [Phase C Final regression gate](custom-webgpu-turbo/INFERENCE-STATE-C-FINAL.md).
+The three INT8 state validation reports passed (357 PASS in total). Three ordinary-inference regression reports also passed (33 PASS in total), with exact same-profile sampled logits and compact token IDs. With 320 of 483 tokens reused, including clone/switch, measured latency speedups were 2.724x (Mac Wide), 2.811x (iPhone Wide), and 2.944x (iPhone WideDot4). A complete prompt hit on iPhone Wide measured 344.11x (68.822 s to 0.200 s, one token recomputed); this includes HTTP input reads, excludes initial cache construction, and is not generation throughput. Normal chat remains opt-in-free: Generate resets the default state and does not use prefix reuse. See the regression report for limitations and raw data.
 
 ## Compact WebGPU distribution
 

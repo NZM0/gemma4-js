@@ -1,4 +1,4 @@
-import { applyPrefillProfile, tunePrefillProfile } from "./prefill-profile.js?v=turbo-prefill-v2";
+import { applyPrefillProfile, tunePrefillProfile } from "./prefill-profile.js?v=cache-state-b1";
 import { loadBundled } from "./bundled-loader.js?v=turbo-prefill-v2";
 import { TurboHeadReader } from "./head-reader.js?v=turbo-phase3d-vector";
 import { validateShaders, GPUProfiler } from "./gpu-runtime.js?v=turbo-prefill-v2";
@@ -9,7 +9,7 @@ import {
 
 import {
     Gemma4WebGPU
-} from "./gemma4-webgpu.js?v=turbo-prefill-v2";
+} from "./gemma4-webgpu.js?v=cache-state-b1";
 
 import {
     Gemma4Tokenizer

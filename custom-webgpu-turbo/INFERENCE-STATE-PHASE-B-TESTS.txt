@@ -1,0 +1,51 @@
+=== custom-webgpu-turbo/inference-state-test.mjs
+PASS production KV append and logits routing across 511/512/513/638/639/640 (mock transformer)
+PASS state switches share one engine and do not copy or allocate GPU buffers
+PASS safe rewind rejects overwritten slots, preserves oldest after rewind and branch
+PASS GPU copy restore and clone are independent of source; two ring wraps and global growth
+PASS wrapped Snapshot restores twice; unsafe prefix falls back to full recomputation
+PASS prefix-only full hit, exact greedy hit, shorter hit and zero-prefix fallback
+PASS invalid IDs, positions, context length, foreign handles and active/default release rejected
+PASS budget and simulated allocation/OOM failures roll back state publication and GPU allocations
+PASS GPU completion is awaited before publication; concurrent operations are rejected
+PASS Auto uses a temporary state, leaves live prefix/snapshot intact; changed arithmetic invalidates automatic reuse
+PASS partial forward failure invalidates state; cached helper resets before recomputation (mock failure)
+PASS release, growth budget, reset and idempotent model disposal: all mock buffers destroyed
+{"initialBytes":171840,"creates":4109,"destroys":4109,"copies":4056,"bytes":2230704,"fences":120,"live":0}
+PASS maxSeq < sliding window and snapshot disposal on model shutdown
+=== custom-webgpu-turbo/phase3b-test.mjs
+PASS INT8 embedding row decoding, signed values, chunk boundaries
+PASS INT4 embedding row decoding, signed values, chunk boundaries
+PASS local ring through 3842 tokens, capacity 639
+PASS global growth through 3842 tokens, capacity 4096
+PASS online-softmax recurrence (CPU double precision)
+=== custom-webgpu-turbo/phase3c-test.mjs
+PASS actual ScratchPool ownership, exact size reuse, cap, trim, disposal
+PASS actual GPU record decoder: finite, distinct logits, valid index
+PASS tiled W4 CPU indexing vs scalar reference, partial row/column/K tiles
+=== custom-webgpu-turbo/phase3d-profile-test.mjs
+PASS timestamp aggregation, nanoseconds to ms, zero duration and invalid order
+PASS query indexing, bounded capacity, resolve/readback, reuse and disposal (mock GPU)
+=== custom-webgpu-turbo/phase3d-test.mjs
+PASS immutable uniform reuse, distinct values, bounded fallback, disposal
+PASS bind identity, order, LRU cap and clear
+PASS actual GPUOps paired dispatch, binding counts, scratch ownership, disposal (mock device)
+=== custom-webgpu-turbo/phase3d-vector-test.mjs
+PASS immutable uniform reuse, distinct values, bounded fallback, disposal
+PASS bind identity, order, LRU cap and clear
+PASS actual GPUOps paired dispatch, binding counts, scratch ownership, disposal (mock device)
+PASS generated vector shader substitutions, head routing, bindings and disposal (mock GPU)
+PASS exhaustive signed head / offset-binary body packed decoding (CPU)
+=== custom-webgpu-turbo/prefill-profile-test.mjs
+PASS production profile defaults, switch, independent controls and incompatible option rejection
+PASS Auto median selection, warmups, sample disposal and cache resets (mock inference)
+PASS timestamp phase split excludes input and inter-block gaps from forward block spans
+PASS grouped pass limit, copy barrier, finish and submission ordering (mock GPU)
+PASS production forward block splitting and hidden buffer ownership (mock GPU)
+PASS grouping scope is prefill-only and clears after success/failure (mock GPU)
+
+Browser suite logic smoke test (mock model, temporary harness):
+BROWSER SUITE MOCK PASS 117
+Syntax checks and git diff --check: PASS
+gpu-runtime.js unchanged vs base commit: PASS
+Real WebGPU model execution: NOT RUN

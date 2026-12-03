@@ -117,7 +117,7 @@ assert.equal(stats.dispatches, 6);
 assert.equal(stats.copies, 1);
 console.log("PASS grouped pass limit, copy barrier, finish and submission ordering (mock GPU)");
 
-const { Gemma4WebGPU } = await import("./gemma4-webgpu.js?v=turbo-prefill-v2");
+const { Gemma4WebGPU } = await import("./gemma4-webgpu.js?v=cache-state-b1");
 const blocks = [];
 let waits = 0;
 let released = 0;
@@ -125,7 +125,11 @@ const splitModel = {
     maxSeq: 1024,
     prefillBlockSize: 32,
     device: {queue: {async onSubmittedWorkDone() { waits++; }}},
-    async forwardBlock(ids, pos) {
+    _assertIdle: Gemma4WebGPU.prototype._assertIdle,
+    _exclusive: Gemma4WebGPU.prototype._exclusive,
+    _forward: Gemma4WebGPU.prototype._forward,
+    _validateForward(ids, pos) { assert.equal(pos, 13); assert.equal(ids.length, 99); },
+    async _trackedBlock(ids, pos) {
         blocks.push([ids.length, pos]);
         return {destroy() { released++; }};
     }
@@ -148,10 +152,10 @@ const groupedModel = {
         return 42;
     }
 };
-assert.equal(await Gemma4WebGPU.prototype.forwardBlock.call(groupedModel, [2, 2], 0), 42);
+assert.equal(await Gemma4WebGPU.prototype._runBlock.call(groupedModel, [2, 2], 0), 42);
 assert.equal(groupedModel.executionStats, null);
-assert.equal(await Gemma4WebGPU.prototype.forwardBlock.call(groupedModel, [2], 0), 42);
-await assert.rejects(() => Gemma4WebGPU.prototype.forwardBlock.call(groupedModel, [3, 2], 0), /test failure/);
+assert.equal(await Gemma4WebGPU.prototype._runBlock.call(groupedModel, [2], 0), 42);
+await assert.rejects(() => Gemma4WebGPU.prototype._runBlock.call(groupedModel, [3, 2], 0), /test failure/);
 assert.equal(groupedModel.executionStats, null);
 assert.equal(typeof profileEncoder(device, "test").run, "undefined");
 console.log("PASS grouping scope is prefill-only and clears after success/failure (mock GPU)");

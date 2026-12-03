@@ -73,7 +73,7 @@ await applyPrefillProfile(model, "wideDot4");
 // Or: await applyPrefillProfile(model, "wide", { fusion: false, block: 32, fence: 5 });
 ```
 
-The configuration API does not implicitly reset KV state. Switch profiles at a session boundary and call `model.resetCache()` before starting a new prompt. `Auto` is opt-in: the first eligible prompt provides 32 valid token IDs, and the runtime warms three candidates, then measures three compute-only samples per candidate in alternating order. It drains the input GPU work before timing the compute region. The median selects a candidate; the tuning resets the model cache and discards temporary outputs. This is a short-block heuristic, not a guarantee of the fastest long-context configuration. The browser UI persists only the selected mode, keyed by browser/adapter/precision when adapter identity is available; otherwise it remembers it for the current loaded model. Retune can be explicitly requested. If the device fails, reload and select a safer manual profile. No Prefix Cache is included in this update.
+The configuration API does not implicitly reset KV state. Switch profiles at a session boundary and call `model.resetCache()` before starting a new prompt. `Auto` is opt-in: the first eligible prompt provides 32 valid token IDs, and the runtime warms three candidates, then measures three compute-only samples per candidate in alternating order. It drains the input GPU work before timing the compute region. The median selects a candidate; the tuning uses a temporary state when live KV exists and discards temporary outputs. This is a short-block heuristic, not a guarantee of the fastest long-context configuration. The browser UI persists only the selected mode, keyed by browser/adapter/precision when adapter identity is available; otherwise it remembers it for the current loaded model. Retune can be explicitly requested. If the device fails, reload and select a safer manual profile. The subsequent opt-in inference-state API is described below.
 
 The GPU profiler keeps its historical `spanMs` and `totalMs` fields but also reports `inputPassMs` and `forwardBlocks` (position, pass sum, first-to-last timestamp span). Input PLE dequantization can occur before the embedding read completes; the historical span can therefore include input wait and inter-block gaps. Neither a sum of GPU pass timestamps nor `forwardMs - inputMs` is a direct measurement of exclusive GPU execution time.
 
@@ -129,3 +129,7 @@ Dot4 also enables vector unpacking. Altering arbitrary tile dimensions or lane
 counts would require coordinated shader/dispatch changes and new parity and
 performance tests. The current Auto search chooses among three supported
 profiles, not arbitrary tile parameters.
+
+## Inference state reuse (Phase C Final)
+
+See [state API](custom-webgpu-turbo/INFERENCE-STATE-PHASE-B.md) and [ordinary inference regression](custom-webgpu-turbo/INFERENCE-STATE-C-FINAL.md). The three state validation reports are included under `validation/inference-state-*.json`. The three ordinary-inference regression reports also passed. The manual iPhone Legacy chat smoke test confirmed generation, user Stop, regeneration and stop-token termination. Existing chat behavior and default profile are unchanged. See the regression document for measured times and remaining limitations.

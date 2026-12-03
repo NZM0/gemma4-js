@@ -1,8 +1,8 @@
-import { Gemma4WebGPU } from "./gemma4-webgpu.js?v=turbo-prefill-v2";
+import { Gemma4WebGPU } from "./gemma4-webgpu.js?v=cache-state-b1";
 import { CorePlusW4PleShardReader, GPUProfiler, setExecutionTest, newExecutionStats } from "./gpu-runtime.js?v=turbo-prefill-v2";
 import { TurboHeadReader } from "./head-reader.js?v=turbo-phase3d-vector";
 import { loadBundled } from "./bundled-loader.js?v=turbo-prefill-v2";
-import { applyPrefillProfile, tunePrefillProfile } from "./prefill-profile.js?v=turbo-prefill-v2";
+import { applyPrefillProfile, tunePrefillProfile } from "./prefill-profile.js?v=cache-state-b1";
 import { compare, parity, fixture } from "./phase3e-metrics.mjs";
 
 const $ = id => document.getElementById(id);
