@@ -1,11 +1,15 @@
+import { float32ToHalfBits, halfBitsToFloat32 } from "./half.js";
 
-// Step 10.19: GPU-resident Gemma 4 E2B-it QAT W4A16 runtime.
+
+// Shared Custom WebGPU runtime: FP32 and native FP16 storage.
+// Packed model weights and model mathematics are unchanged.
+// Native f16 storage; FP32 reductions and sensitive operations by default.
 // Heavy model math stays in WebGPU buffers. CPU is used only for
 // safetensors byte-range I/O, tiny embedding-row decode, and final Top-K readback.
 
 const U = GPUBufferUsage;
 
-function align4(n) { return Math.max(4, (n + 3) & ~3); }
+function align4(n) { return Math.max(4, Math.ceil(n / 4) * 4); }
 
 export function createBuffer(device, size, usage, label="") {
     return device.createBuffer({size: align4(size), usage, label});
@@ -21,20 +25,66 @@ export function uploadF32(device, data, usage=U.STORAGE, label="") {
     return uploadBytes(device,new Uint8Array(data.buffer,data.byteOffset,data.byteLength),usage,label);
 }
 
+// CPU conversion is used only for the small gathered embedding rows, not model weights.
+export function uploadF16(device, values, usage = U.STORAGE, label = "") {
+    const bits = new Uint16Array(Math.ceil(values.length / 2) * 2);
+
+    for (let i = 0; i < values.length; i++) {
+        const value = values[i];
+        const half = float32ToHalfBits(value);
+
+        if ((half & 0x7c00) === 0x7c00) {
+            throw new Error(`${label}: non-finite or FP16 overflow at element ${i}: ${value}`);
+        }
+
+        bits[i] = half;
+    }
+
+    return uploadBytes(device, new Uint8Array(bits.buffer), usage, label);
+}
+
+export async function readF16(device, buffer, count) {
+    if (!Number.isSafeInteger(count) || count < 0 || align4(count * 2) > buffer.size) {
+        throw new Error("Invalid FP16 readback size");
+    }
+    if (count === 0) return new Float32Array(0);
+
+    const bytes = align4(count * 2);
+    const readback = createBuffer(device, bytes, U.COPY_DST | U.MAP_READ, "readback-f16");
+
+    try {
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(buffer, 0, readback, 0, bytes);
+        device.queue.submit([encoder.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+
+        const bits = new Uint16Array(readback.getMappedRange());
+        const out = new Float32Array(count);
+        for (let i = 0; i < count; i++) out[i] = halfBitsToFloat32(bits[i]);
+        return out;
+    } finally {
+        if (readback.mapState === "mapped") readback.unmap();
+        readback.destroy();
+    }
+}
+
 export function uploadU32(device, data, usage=U.UNIFORM, label="") {
     return uploadBytes(device,new Uint8Array(data.buffer,data.byteOffset,data.byteLength),usage,label);
 }
 
 export async function readF32(device, buffer, count) {
-    const bytes=count*4;
-    const rb=createBuffer(device,bytes,U.COPY_DST|U.MAP_READ,"readback");
-    const enc=device.createCommandEncoder();
-    enc.copyBufferToBuffer(buffer,0,rb,0,bytes);
-    device.queue.submit([enc.finish()]);
-    await rb.mapAsync(GPUMapMode.READ);
-    const out=new Float32Array(rb.getMappedRange().slice(0));
-    rb.unmap(); rb.destroy();
-    return out;
+    const bytes = count * 4;
+    const rb = createBuffer(device, bytes, U.COPY_DST | U.MAP_READ, "readback-f32");
+    try {
+        const enc = device.createCommandEncoder();
+        enc.copyBufferToBuffer(buffer, 0, rb, 0, bytes);
+        device.queue.submit([enc.finish()]);
+        await rb.mapAsync(GPUMapMode.READ);
+        return new Float32Array(rb.getMappedRange().slice(0));
+    } finally {
+        if (rb.mapState === "mapped") rb.unmap();
+        rb.destroy();
+    }
 }
 
 export class SafeFileReader {
@@ -187,6 +237,14 @@ export class CorePlusOriginalPleReader {
  * remote/sharded distribution design. It proves that the real Gemma runtime
  * can consume quantized PLE rows without consulting the original checkpoint.
  */
+// These templates use f16 only for activation storage and its explicit casts.
+// FP32 specialization is permitted only for the all-FP32 configuration.
+function specializeStorage(code, activationDtype) {
+    if (activationDtype === "fp16") return code;
+    if (activationDtype !== "fp32") throw new Error("Invalid activation dtype");
+    return code.replace(/^enable f16;\s*/m, "").replace(/\bf16\b/g, "f32");
+}
+
 export class W4PleValidationBundle {
     constructor(manifest, packedFile, scalesFile) {
         this.manifest = manifest;
@@ -211,11 +269,18 @@ export class W4PleValidationBundle {
         return new W4PleValidationBundle(manifest, packedFile, scalesFile);
     }
 
-    _pipeline(device) {
-        let pipeline = this.pipelineByDevice.get(device);
+    _pipeline(device, activationDtype = "fp32") {
+        let byDtype = this.pipelineByDevice.get(device);
+        if (!byDtype) {
+            byDtype = new Map();
+            this.pipelineByDevice.set(device, byDtype);
+        }
+        let pipeline = byDtype.get(activationDtype);
         if (pipeline) return pipeline;
 
-        const module = device.createShaderModule({code: /* wgsl */`
+        const code = /* wgsl */`
+enable f16;
+
 struct P {
   rows:u32,
   width:u32,
@@ -224,7 +289,7 @@ struct P {
 };
 @group(0) @binding(0) var<storage,read> packed:array<u32>;
 @group(0) @binding(1) var<storage,read> scales:array<u32>;
-@group(0) @binding(2) var<storage,read_write> out:array<f32>;
+@group(0) @binding(2) var<storage,read_write> out:array<f16>;
 @group(0) @binding(3) var<uniform> p:P;
 
 fn byte_at(i:u32)->u32 {
@@ -251,24 +316,25 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>) {
   let b=byte_at(byte_index);
   let nib=select(b&0xfu,(b>>4u)&0xfu,(col&1u)==1u);
   let group=row*p.groups_per_row+col/p.group_size;
-  out[i]=f32(signed4(nib))*scale_at(group);
+  out[i] = f16(f32(signed4(nib)) * scale_at(group));
 }
-`});
+`;
+        const module = device.createShaderModule({ code: specializeStorage(code, activationDtype) });
         pipeline = device.createComputePipeline({
             layout:"auto",
             compute:{module,entryPoint:"main"},
         });
-        this.pipelineByDevice.set(device,pipeline);
+        byDtype.set(activationDtype, pipeline);
         return pipeline;
     }
 
-    _dequantRowsToGpu(device, rowCount, packedBytes, scaleBytes) {
+    _dequantRowsToGpu(device, rowCount, packedBytes, scaleBytes, activationDtype = "fp32") {
         const packedGpu = uploadBytes(device, packedBytes, U.STORAGE, "ple-shard-w4-packed");
         const scalesGpu = uploadBytes(device, scaleBytes, U.STORAGE, "ple-shard-w4-scales");
 
         const out = createBuffer(
             device,
-            rowCount * this.width * 4,
+            rowCount * this.width * (activationDtype === "fp16" ? 2 : 4),
             U.STORAGE | U.COPY_SRC,
             "token-ple-w4-dequant"
         );
@@ -280,7 +346,7 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>) {
             "ple-shard-w4-params"
         );
 
-        const pipeline = this._pipeline(device);
+        const pipeline = this._pipeline(device, activationDtype);
 
         const bg = device.createBindGroup({
             layout: pipeline.getBindGroupLayout(0),
@@ -335,7 +401,7 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>) {
     }
 
 
-    async rowsToGpu(device, ids) {
+    async rowsToGpu(device, ids, activationDtype = "fp32") {
         const indices = ids.map(id => {
             const x = this.rowIndex.get(Number(id));
             if (x == null) {
@@ -362,39 +428,7 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>) {
             scaleBytes.set(new Uint8Array(sbuf),j*this.scaleRowBytes);
         }));
 
-        const packedGpu=uploadBytes(device,packedBytes,U.STORAGE,"ple-w4-packed");
-        const scalesGpu=uploadBytes(device,scaleBytes,U.STORAGE,"ple-w4-scales");
-        const out=createBuffer(device, ids.length*this.width*4, U.STORAGE|U.COPY_SRC, "token-ple-w4-dequant");
-        const params=uploadU32(
-            device,
-            new Uint32Array([ids.length, this.width, this.groupSize, this.width/this.groupSize]),
-            U.UNIFORM,
-            "ple-w4-params"
-        );
-
-        const pipeline=this._pipeline(device);
-        const bg=device.createBindGroup({
-            layout:pipeline.getBindGroupLayout(0),
-            entries:[
-                {binding:0,resource:{buffer:packedGpu}},
-                {binding:1,resource:{buffer:scalesGpu}},
-                {binding:2,resource:{buffer:out}},
-                {binding:3,resource:{buffer:params}},
-            ],
-        });
-        const enc=device.createCommandEncoder();
-        const pass=enc.beginComputePass();
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0,bg);
-        pass.dispatchWorkgroups(Math.ceil(ids.length*this.width/256));
-        pass.end();
-        device.queue.submit([enc.finish()]);
-
-        // queue order guarantees later model dispatches see the completed data.
-        packedGpu.destroy();
-        scalesGpu.destroy();
-        params.destroy();
-        return out;
+        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes, activationDtype);
     }
 }
 
@@ -484,7 +518,7 @@ export class W4PleShardBundle extends W4PleValidationBundle {
         };
     }
 
-    async rowsToGpu(device, ids) {
+    async rowsToGpu(device, ids, activationDtype = "fp32") {
         const packedBytes = new Uint8Array(ids.length * this.packedRowBytes);
         const scaleBytes = new Uint8Array(ids.length * this.scaleRowBytes);
 
@@ -523,7 +557,7 @@ export class W4PleShardBundle extends W4PleValidationBundle {
             })
         );
 
-        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes);
+        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes, activationDtype);
     }
 
 }
@@ -795,7 +829,7 @@ export class RemoteW4PleShardBundle extends W4PleValidationBundle {
         };
     }
 
-    async rowsToGpu(device, ids) {
+    async rowsToGpu(device, ids, activationDtype = "fp32") {
         const packedBytes = new Uint8Array(ids.length * this.packedRowBytes);
         const scaleBytes = new Uint8Array(ids.length * this.scaleRowBytes);
 
@@ -822,7 +856,7 @@ export class RemoteW4PleShardBundle extends W4PleValidationBundle {
             })
         );
 
-        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes);
+        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes, activationDtype);
     }
 }
 
@@ -902,8 +936,8 @@ export class CorePlusRemoteW4PleReader {
         return this.coreReader.bf16Rows(name, ids);
     }
 
-    pleRowsToGpu(device, ids) {
-        return this.pleBundle.rowsToGpu(device, ids);
+    pleRowsToGpu(device, ids, activationDtype = "fp32") {
+        return this.pleBundle.rowsToGpu(device, ids, activationDtype);
     }
 
     sourceFor(name) {
@@ -990,8 +1024,8 @@ export class CorePlusW4PleShardReader {
         return this.coreReader.bf16Rows(name, ids);
     }
 
-    pleRowsToGpu(device, ids) {
-        return this.pleBundle.rowsToGpu(device, ids);
+    pleRowsToGpu(device, ids, activationDtype = "fp32") {
+        return this.pleBundle.rowsToGpu(device, ids, activationDtype);
     }
 
     sourceFor(name) {
@@ -1047,8 +1081,8 @@ export class CorePlusW4PleReader {
         if(name===this.pleName) throw new Error("Use pleRowsToGpu() for quantized PLE.");
         return this.coreReader.bf16Rows(name,ids);
     }
-    pleRowsToGpu(device,ids) {
-        return this.pleBundle.rowsToGpu(device,ids);
+    pleRowsToGpu(device, ids, activationDtype = "fp32") {
+        return this.pleBundle.rowsToGpu(device, ids, activationDtype);
     }
     sourceFor(name) {
         return name===this.pleName ? "PLE W4 validation bundle" : "core.safetensors";
@@ -1066,14 +1100,16 @@ export function bf16ToF32(buffer) {
 }
 
 const W4_SHADER = /* wgsl */`
+enable f16;
+
 struct P {
   m:u32, in_dim:u32, out_dim:u32, packed_in:u32,
   groups:u32, group_size:u32, words_per_group:u32, total:u32,
 };
-@group(0) @binding(0) var<storage,read> x:array<f32>;
+@group(0) @binding(0) var<storage,read> x:array<f16>;
 @group(0) @binding(1) var<storage,read> w:array<u32>;
 @group(0) @binding(2) var<storage,read> s:array<u32>;
-@group(0) @binding(3) var<storage,read_write> y:array<f32>;
+@group(0) @binding(3) var<storage,read_write> y:array<f16>;
 @group(0) @binding(4) var<uniform> p:P;
 fn scale_at(i:u32)->f32 {
   let word=s[i>>1u]; let sh=(i&1u)*16u;
@@ -1094,57 +1130,66 @@ fn main(@builtin(global_invocation_id) g:vec3<u32>) {
       let x0=gx+qword*8u;
       for(var k=0u;k<8u;k=k+1u){
         let q=i32((word>>(k*4u))&15u)-8;
-        acc=acc+x[x0+k]*f32(q)*sc;
+        acc = acc + f32(x[x0 + k]) * f32(q) * sc;
       }
     }
   }
-  y[flat]=acc;
+  y[flat] = f16(acc);
 }`;
 
 const RMS_SHADER=/* wgsl */`
+enable f16;
+
 struct P { rows:u32, width:u32, has_scale:u32, _pad:u32, eps:f32, _a:f32, _b:f32, _c:f32 };
-@group(0) @binding(0) var<storage,read> x:array<f32>;
+@group(0) @binding(0) var<storage,read> x:array<f16>;
 @group(0) @binding(1) var<storage,read> scale:array<f32>;
-@group(0) @binding(2) var<storage,read_write> y:array<f32>;
+@group(0) @binding(2) var<storage,read_write> y:array<f16>;
 @group(0) @binding(3) var<uniform> p:P;
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) g:vec3<u32>) {
  let i=g.x; if(i>=p.rows*p.width){return;}
  let r=i/p.width; var ss=0.0;
- for(var k=0u;k<p.width;k=k+1u){let v=x[r*p.width+k]; ss=ss+v*v;}
+ for(var k=0u;k<p.width;k=k+1u){let v = f32(x[r * p.width + k]); ss=ss+v*v;}
  let inv=inverseSqrt(ss/f32(p.width)+p.eps);
- let sc=select(1.0,scale[i%p.width],p.has_scale!=0u);
- y[i]=x[i]*inv*sc;
+ var sc = 1.0;
+ if (p.has_scale != 0u) { sc = scale[i % p.width]; }
+ y[i] = f16(f32(x[i]) * inv * sc);
 }`;
 
 const ADD_SCALE_SHADER=/* wgsl */`
+enable f16;
+
 struct P{ n:u32, _0:u32,_1:u32,_2:u32, scale:f32,_3:f32,_4:f32,_5:f32 };
-@group(0) @binding(0) var<storage,read> a:array<f32>;
-@group(0) @binding(1) var<storage,read> b:array<f32>;
-@group(0) @binding(2) var<storage,read_write> y:array<f32>;
+@group(0) @binding(0) var<storage,read> a:array<f16>;
+@group(0) @binding(1) var<storage,read> b:array<f16>;
+@group(0) @binding(2) var<storage,read_write> y:array<f16>;
 @group(0) @binding(3) var<uniform> p:P;
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) g:vec3<u32>){let i=g.x;if(i<p.n){y[i]=(a[i]+b[i])*p.scale;}}
+fn main(@builtin(global_invocation_id) g:vec3<u32>){let i=g.x;if(i<p.n){if (p.scale == 1.0) { y[i] = a[i] + b[i]; } else { y[i] = f16((f32(a[i]) + f32(b[i])) * p.scale); }}}
 `;
 
 const SCALE_SHADER=/* wgsl */`
+enable f16;
+
 struct P{ n:u32,_0:u32,_1:u32,_2:u32, scale:f32,_3:f32,_4:f32,_5:f32 };
-@group(0) @binding(0) var<storage,read> a:array<f32>;
-@group(0) @binding(1) var<storage,read_write> y:array<f32>;
+@group(0) @binding(0) var<storage,read> a:array<f16>;
+@group(0) @binding(1) var<storage,read_write> y:array<f16>;
 @group(0) @binding(2) var<uniform> p:P;
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) g:vec3<u32>){let i=g.x;if(i<p.n){y[i]=a[i]*p.scale;}}
+fn main(@builtin(global_invocation_id) g:vec3<u32>){let i=g.x;if(i<p.n){y[i] = f16(f32(a[i]) * p.scale);}}
 `;
 
 const GELU_MUL_SHADER=/* wgsl */`
+enable f16;
+
 struct P{n:u32,_0:u32,_1:u32,_2:u32};
-@group(0) @binding(0) var<storage,read> gate:array<f32>;
-@group(0) @binding(1) var<storage,read> up:array<f32>;
-@group(0) @binding(2) var<storage,read_write> y:array<f32>;
+@group(0) @binding(0) var<storage,read> gate:array<f16>;
+@group(0) @binding(1) var<storage,read> up:array<f16>;
+@group(0) @binding(2) var<storage,read_write> y:array<f16>;
 @group(0) @binding(3) var<uniform> p:P;
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
- let i=g.x;if(i>=p.n){return;} let x=gate[i];
+ let i=g.x;if(i>=p.n){return;} let x = f32(gate[i]);
  let c=0.7978845608028654;
  let z=c*(x+0.044715*x*x*x);
  // Some WebGPU backends can produce NaN for tanh() at very large
@@ -1153,58 +1198,64 @@ fn main(@builtin(global_invocation_id) g:vec3<u32>){
  // backend exp overflow / Inf-over-Inf behavior.
  let t=tanh(clamp(z,-10.0,10.0));
  let gelu=0.5*x*(1.0+t);
- y[i]=gelu*up[i];
+ y[i] = f16(gelu * f32(up[i]));
 }`;
 
 const GELU_PLE_SHADER=/* wgsl */`
+enable f16;
+
 struct P{rows:u32,layer:u32,width:u32,total:u32};
-@group(0) @binding(0) var<storage,read> gate:array<f32>;
-@group(0) @binding(1) var<storage,read> ple:array<f32>;
-@group(0) @binding(2) var<storage,read_write> y:array<f32>;
+@group(0) @binding(0) var<storage,read> gate:array<f16>;
+@group(0) @binding(1) var<storage,read> ple:array<f16>;
+@group(0) @binding(2) var<storage,read_write> y:array<f16>;
 @group(0) @binding(3) var<uniform> p:P;
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
- let i=g.x;if(i>=p.total){return;} let row=i/p.width; let d=i%p.width; let x=gate[i];
+ let i=g.x;if(i>=p.total){return;} let row=i/p.width; let d=i%p.width; let x = f32(gate[i]);
  let c=0.7978845608028654;
  let z=c*(x+0.044715*x*x*x);
  let t=tanh(clamp(z,-10.0,10.0));
  let gelu=0.5*x*(1.0+t);
- y[i]=gelu*ple[row*(35u*p.width)+p.layer*p.width+d];
+ y[i] = f16(gelu * f32(ple[row * (35u * p.width) + p.layer * p.width + d]));
 }`;
 
 const NORM_ROPE_SHADER=/* wgsl */`
+enable f16;
+
 struct P{
  rows:u32,heads:u32,hd:u32,pos0:u32,
  rope_angles:u32,total:u32,_0:u32,_1:u32,
  eps:f32,base:f32,_2:f32,_3:f32
 };
-@group(0) @binding(0) var<storage,read> x:array<f32>;
+@group(0) @binding(0) var<storage,read> x:array<f16>;
 @group(0) @binding(1) var<storage,read> scale:array<f32>;
-@group(0) @binding(2) var<storage,read_write> y:array<f32>;
+@group(0) @binding(2) var<storage,read_write> y:array<f16>;
 @group(0) @binding(3) var<uniform> p:P;
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
  let i=g.x;if(i>=p.total){return;}
  let per_row=p.heads*p.hd; let row=i/per_row; let rem=i%per_row; let h=rem/p.hd; let d=rem%p.hd;
  let baseidx=row*per_row+h*p.hd; var ss=0.0;
- for(var k=0u;k<p.hd;k=k+1u){let v=x[baseidx+k];ss=ss+v*v;}
+ for(var k=0u;k<p.hd;k=k+1u){let v = f32(x[baseidx + k]);ss=ss+v*v;}
  let inv=inverseSqrt(ss/f32(p.hd)+p.eps);
  let half=p.hd/2u; let pair=d%half; let mate=select(d+half,d-half,d>=half);
- let a=x[baseidx+d]*inv*scale[d];
- let b=x[baseidx+mate]*inv*scale[mate];
+ let a = f32(x[baseidx + d]) * inv * scale[d];
+ let b = f32(x[baseidx + mate]) * inv * scale[mate];
  var sn=0.0; var cs=1.0;
  if(pair<p.rope_angles){
    let exponent=2.0*f32(pair)/f32(p.hd);
    let theta=f32(p.pos0+row)/pow(p.base,exponent);
    sn=sin(theta);cs=cos(theta);
  }
- if(d<half){y[i]=a*cs-b*sn;} else {y[i]=a*cs+b*sn;}
+ if (d < half) { y[i] = f16(a * cs - b * sn); } else { y[i] = f16(a * cs + b * sn); }
 }`;
 
 const QK_SHADER=/* wgsl */`
+enable f16;
+
 struct P{qrows:u32,heads:u32,hd:u32,keylen:u32,qpos0:u32,sliding:u32,window:u32,total:u32};
-@group(0) @binding(0) var<storage,read> q:array<f32>;
-@group(0) @binding(1) var<storage,read> k:array<f32>;
+@group(0) @binding(0) var<storage,read> q:array<f16>;
+@group(0) @binding(1) var<storage,read> k:array<f16>;
 @group(0) @binding(2) var<storage,read_write> logits:array<f32>;
 @group(0) @binding(3) var<uniform> p:P;
 @compute @workgroup_size(128)
@@ -1216,7 +1267,7 @@ fn main(@builtin(global_invocation_id) g:vec3<u32>){
  if(p.sliding!=0u){valid=valid && (key+p.window)>qp;}
  if(!valid){logits[i]=-1e30;return;}
  let qb=qr*p.heads*p.hd+head*p.hd; let kb=key*p.hd; var acc=0.0;
- for(var d=0u;d<p.hd;d=d+1u){acc=acc+q[qb+d]*k[kb+d];}
+ for(var d=0u;d<p.hd;d=d+1u){acc = acc + f32(q[qb + d]) * f32(k[kb + d]);}
  logits[i]=acc;
 }`;
 
@@ -1229,42 +1280,52 @@ struct P{rows:u32,width:u32,_0:u32,_1:u32};
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
  let r=g.x;if(r>=p.rows){return;}let b=r*p.width;var mx=-3.4e38;
  for(var i=0u;i<p.width;i=i+1u){mx=max(mx,x[b+i]);}
+ if (mx <= -1e30) {
+   for (var i = 0u; i < p.width; i = i + 1u) { y[b + i] = 0.0; }
+   return;
+ }
  var ss=0.0;for(var i=0u;i<p.width;i=i+1u){ss=ss+exp(x[b+i]-mx);}
  for(var i=0u;i<p.width;i=i+1u){y[b+i]=exp(x[b+i]-mx)/ss;}
 }`;
 
 const ATTN_OUT_SHADER=/* wgsl */`
+enable f16;
+
 struct P{qrows:u32,heads:u32,hd:u32,keylen:u32,total:u32,_0:u32,_1:u32,_2:u32};
 @group(0) @binding(0) var<storage,read> probs:array<f32>;
-@group(0) @binding(1) var<storage,read> v:array<f32>;
-@group(0) @binding(2) var<storage,read_write> y:array<f32>;
+@group(0) @binding(1) var<storage,read> v:array<f16>;
+@group(0) @binding(2) var<storage,read_write> y:array<f16>;
 @group(0) @binding(3) var<uniform> p:P;
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
  let i=g.x;if(i>=p.total){return;}let d=i%p.hd;let t=i/p.hd;let h=t%p.heads;let qr=t/p.heads;
  let pb=(qr*p.heads+h)*p.keylen;var acc=0.0;
- for(var k=0u;k<p.keylen;k=k+1u){acc=acc+probs[pb+k]*v[k*p.hd+d];}
- y[i]=acc;
+ for(var k=0u;k<p.keylen;k=k+1u){acc = acc + probs[pb + k] * f32(v[k * p.hd + d]);}
+ y[i] = f16(acc);
 }`;
 
 const PLE_MIX_SHADER=/* wgsl */`
+enable f16;
+
 struct P{n:u32,_0:u32,_1:u32,_2:u32,scale:f32,_3:f32,_4:f32,_5:f32};
-@group(0) @binding(0) var<storage,read> proj:array<f32>;
+@group(0) @binding(0) var<storage,read> proj:array<f16>;
 @group(0) @binding(1) var<storage,read> normscale:array<f32>;
-@group(0) @binding(2) var<storage,read> tokenple:array<f32>;
-@group(0) @binding(3) var<storage,read_write> y:array<f32>;
+@group(0) @binding(2) var<storage,read> tokenple:array<f16>;
+@group(0) @binding(3) var<storage,read_write> y:array<f16>;
 @group(0) @binding(4) var<uniform> p:P;
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
  let i=g.x;if(i>=p.n){return;}let row=i/256u;let d=i%256u;let b=row*256u;var ss=0.0;
- for(var k=0u;k<256u;k=k+1u){let v=proj[b+k];ss=ss+v*v;}
- let n=proj[i]*inverseSqrt(ss/256.0+1e-6)*normscale[d];
- y[i]=(n+tokenple[i]*16.0)*0.7071067811865476;
+ for(var k=0u;k<256u;k=k+1u){let v = f32(proj[b + k]);ss=ss+v*v;}
+ let n = f32(proj[i]) * inverseSqrt(ss / 256.0 + 1e-6) * normscale[d];
+ y[i] = f16((n + f32(tokenple[i]) * 16.0) * 0.7071067811865476);
 }`;
 
 const BF16_HEAD_SHADER=/* wgsl */`
+enable f16;
+
 struct P{in_dim:u32,rows:u32,out_offset:u32,total:u32,scale:f32,softcap:f32,_0:f32,_1:f32};
-@group(0) @binding(0) var<storage,read> x:array<f32>;
+@group(0) @binding(0) var<storage,read> x:array<f16>;
 @group(0) @binding(1) var<storage,read> w:array<u32>;
 @group(0) @binding(2) var<storage,read_write> out:array<f32>;
 @group(0) @binding(3) var<uniform> p:P;
@@ -1272,9 +1333,163 @@ fn bf(i:u32)->f32{let z=w[i>>1u];let sh=(i&1u)*16u;return bitcast<f32>(((z>>sh)&
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) g:vec3<u32>){
  let r=g.x;if(r>=p.rows){return;}var acc=0.0;let b=r*p.in_dim;
- for(var k=0u;k<p.in_dim;k=k+1u){acc=acc+x[k]*bf(b+k);}
- let raw=acc*p.scale;out[p.out_offset+r]=tanh(clamp(raw/p.softcap,-10.0,10.0))*p.softcap;
+ for(var k=0u;k<p.in_dim;k=k+1u){acc = acc + f32(x[k]) * bf(b + k);}
+ let raw = acc * p.scale;
+ // Do not turn a non-finite result into an apparently valid saturated logit.
+ if ((bitcast<u32>(raw) & 0x7f800000u) == 0x7f800000u) {
+   out[p.out_offset + r] = raw;
+ } else {
+   out[p.out_offset + r] = tanh(clamp(raw / p.softcap, -10.0, 10.0)) * p.softcap;
+ }
 }`;
+
+// Experimental accumulation variants. Scores and softmax remain FP32 storage.
+// The BF16 tied head, normalization reductions and RoPE are unchanged in both modes.
+function aggressiveW4() {
+    return W4_SHADER
+        .replace("var acc=0.0;", "var acc: f16 = 0.0h;")
+        .replace(
+            "acc = acc + f32(x[x0 + k]) * f32(q) * sc;",
+            "acc = acc + x[x0 + k] * f16(f32(q) * sc);"
+        );
+}
+
+function aggressiveQK() {
+    return QK_SHADER
+        .replace("var acc=0.0;", "var acc: f16 = 0.0h;")
+        .replace(
+            "acc = acc + f32(q[qb + d]) * f32(k[kb + d]);",
+            "acc = acc + q[qb + d] * k[kb + d];"
+        )
+        .replace("logits[i]=acc;", "logits[i] = f32(acc);");
+}
+
+function aggressiveAV() {
+    return ATTN_OUT_SHADER
+        .replace("var acc=0.0;", "var acc: f16 = 0.0h;")
+        .replace(
+            "acc = acc + probs[pb + k] * f32(v[k * p.hd + d]);",
+            "acc = acc + f16(probs[pb + k]) * v[k * p.hd + d];"
+        );
+}
+
+// One invocation per row: no CPU readback or expanded cache. Each packed word has a single writer.
+const KV8_WRITE = /* wgsl */`
+enable f16;
+struct P { rows: u32, hd: u32, start: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> x: array<f16>;
+@group(0) @binding(1) var<storage, read_write> words: array<u32>;
+@group(0) @binding(2) var<storage, read_write> scales: array<u32>;
+@group(0) @binding(3) var<uniform> p: P;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let row = g.x;
+    if (row >= p.rows) { return; }
+    let src = row * p.hd;
+    let dst = row + p.start;
+    var mx = 0.0;
+    var invalid = false;
+    for (var d = 0u; d < p.hd; d++) {
+        let a = f32(x[src + d]);
+        invalid = invalid || ((bitcast<u32>(a) & 0x7f800000u) == 0x7f800000u);
+        mx = max(mx, abs(a));
+    }
+    let scale = select(mx / 127.0, 1.0, mx == 0.0 || invalid);
+    // Preserve invalid input as a NaN scale; never silently quantize it to zero.
+    if (invalid) {
+        scales[dst] = 0x7fc00000u;
+    } else {
+        scales[dst] = bitcast<u32>(scale);
+    }
+    for (var d = 0u; d < p.hd; d += 4u) {
+        var word = 0u;
+        if (!invalid) {
+            for (var j = 0u; j < 4u; j++) {
+                let a = i32(clamp(round(f32(x[src + d + j]) / scale), -127.0, 127.0));
+                word = word | ((bitcast<u32>(a) & 255u) << (8u * j));
+            }
+        }
+        words[(dst * p.hd + d) / 4u] = word;
+    }
+}`;
+
+function cacheShader(code, name, dtype) {
+    if (dtype === "fp16") return code;
+    const k = name === "qk" ? "k" : "v";
+    if (dtype === "fp32") {
+        return code.replace(` ${k}:array<f16>`, ` ${k}:array<f32>`)
+            .replace("q[qb + d] * k[kb + d]", "q[qb + d] * f16(k[kb + d])")
+            .replace("f16(probs[pb + k]) * v[k * p.hd + d]", "f16(probs[pb + k]) * f16(v[k * p.hd + d])");
+    }
+    const declaration = `@group(0) @binding(4) var<storage,read> cacheScale:array<u32>;
+fn cacheValue(index:u32) -> f32 {
+    let bits = (${k}[index / 4u] >> ((index % 4u) * 8u)) & 255u;
+    let quantizedValue = i32(bits) - select(0, 256, bits >= 128u);
+    return f32(quantizedValue) * bitcast<f32>(cacheScale[index / p.hd]);
+}
+`;
+    return code.replace(` ${k}:array<f16>`, ` ${k}:array<u32>`)
+        .replace("@compute", declaration + "@compute")
+        .replace("f32(k[kb + d])", "cacheValue(kb + d)")
+        .replace("q[qb + d] * k[kb + d]", "q[qb + d] * f16(cacheValue(kb + d))")
+        .replace("f32(v[k * p.hd + d])", "cacheValue(k * p.hd + d)")
+        .replace("f16(probs[pb + k]) * v[k * p.hd + d]", "f16(probs[pb + k]) * f16(cacheValue(k * p.hd + d))");
+}
+
+const KV32_WRITE = /* wgsl */`
+enable f16;
+struct P { rows:u32, hd:u32, start:u32, pad:u32 };
+@group(0) @binding(0) var<storage,read> x:array<f16>;
+@group(0) @binding(1) var<storage,read_write> y:array<f32>;
+@group(0) @binding(2) var<uniform> p:P;
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) g:vec3<u32>) {
+    if (g.x < p.rows * p.hd) { y[p.start * p.hd + g.x] = f32(x[g.x]); }
+}`;
+
+export function shaderSources(accumulation = "fp32", attentionAccumulation = accumulation, kvCacheDtype = "fp16", activationDtype = "fp16") {
+    if (!["fp32", "fp16"].includes(activationDtype)) throw new Error("Invalid activation dtype");
+    if (activationDtype === "fp32" && (accumulation !== "fp32" || attentionAccumulation !== "fp32" || kvCacheDtype !== "fp32")) {
+        throw new Error("FP32 activation requires the all-FP32 configuration");
+    }
+    if (!["fp32", "fp16"].includes(accumulation) || !["fp32", "fp16"].includes(attentionAccumulation) || !["fp32", "fp16", "int8"].includes(kvCacheDtype)) {
+        throw new Error(`Unknown accumulation mode: ${accumulation}`);
+    }
+
+    const aggressive = accumulation === "fp16";
+    const sources = {
+        w4: aggressive ? aggressiveW4() : W4_SHADER,
+        rms: RMS_SHADER,
+        add: ADD_SCALE_SHADER,
+        scale: SCALE_SHADER,
+        gelu: GELU_MUL_SHADER,
+        geluple: GELU_PLE_SHADER,
+        rope: NORM_ROPE_SHADER,
+        qk: cacheShader(attentionAccumulation === "fp16" ? aggressiveQK() : QK_SHADER, "qk", kvCacheDtype),
+        softmax: SOFTMAX_SHADER,
+        aout: cacheShader(attentionAccumulation === "fp16" ? aggressiveAV() : ATTN_OUT_SHADER, "av", kvCacheDtype),
+        plemix: PLE_MIX_SHADER,
+        head: BF16_HEAD_SHADER,
+        ...(kvCacheDtype === "int8" ? { kvWrite: KV8_WRITE } : kvCacheDtype === "fp32" && activationDtype === "fp16" ? { kvWrite: KV32_WRITE } : {}),
+    };
+    return Object.fromEntries(Object.entries(sources).map(([name, code]) => [name, specializeStorage(code, activationDtype)]));
+}
+
+export async function validateShaders(device, accumulation = "fp32", attentionAccumulation = accumulation, kvCacheDtype = "fp16", activationDtype = "fp16") {
+    const results = [];
+    for (const [name, code] of Object.entries(shaderSources(accumulation, attentionAccumulation, kvCacheDtype, activationDtype))) {
+        const module = device.createShaderModule({ code, label: `custom-webgpu:${activationDtype}:${name}` });
+        const info = await module.getCompilationInfo();
+        const messages = Array.from(info.messages, message => ({
+            type: message.type,
+            message: message.message,
+            line: message.lineNum,
+            column: message.linePos,
+        }));
+        results.push({ name, messages });
+    }
+    return results;
+}
 
 function pipeline(device, code, label) {
     return device.createComputePipeline({
@@ -1293,28 +1508,34 @@ function dispatch(encoder, pipe, bind, n, wg=128) {
 }
 
 export class GPUOps {
-    constructor(device) {
-        this.device=device;
-        this.p={
-            w4:pipeline(device,W4_SHADER,"w4a16"),
-            rms:pipeline(device,RMS_SHADER,"rms"),
-            add:pipeline(device,ADD_SCALE_SHADER,"add-scale"),
-            scale:pipeline(device,SCALE_SHADER,"scale"),
-            gelu:pipeline(device,GELU_MUL_SHADER,"gelu-mul"),
-            geluple:pipeline(device,GELU_PLE_SHADER,"gelu-ple"),
-            rope:pipeline(device,NORM_ROPE_SHADER,"norm-rope"),
-            qk:pipeline(device,QK_SHADER,"qk"),
-            softmax:pipeline(device,SOFTMAX_SHADER,"softmax"),
-            aout:pipeline(device,ATTN_OUT_SHADER,"attention-out"),
-            plemix:pipeline(device,PLE_MIX_SHADER,"ple-mix"),
-            head:pipeline(device,BF16_HEAD_SHADER,"bf16-head"),
-        };
+    constructor(device, { activationDtype = "fp32", accumulation = "fp32", attentionAccumulation = accumulation, kvCacheDtype = activationDtype } = {}) {
+        if (activationDtype === "fp16" && !device.features.has("shader-f16")) {
+            throw new Error("Native FP16 requires a device requested with shader-f16.");
+        }
+        this.device = device;
+        this.activationDtype = activationDtype;
+        this.activationBytes = activationDtype === "fp16" ? 2 : 4;
+        this.accumulation = accumulation;
+        this.kvCacheDtype = kvCacheDtype;
+        this.p = Object.fromEntries(
+            Object.entries(shaderSources(accumulation, attentionAccumulation, kvCacheDtype, activationDtype)).map(([name, code]) => [
+                name, pipeline(device, code, `custom-webgpu:${activationDtype}:${name}:${accumulation}`)
+            ])
+        );
         this.dummy=uploadF32(device,new Float32Array([1]),U.STORAGE,"dummy-scale");
     }
     track(garbage, buffer) { if (garbage) garbage.push(buffer); return buffer; }
-    emptyF32(n,label="") { return createBuffer(this.device,n*4,U.STORAGE|U.COPY_SRC|U.COPY_DST,label); }
+    emptyF32(n, label = "") {
+        return createBuffer(this.device, n * 4, U.STORAGE | U.COPY_SRC | U.COPY_DST, label);
+    }
+    emptyF16(n, label = "") {
+        return createBuffer(this.device, n * 2, U.STORAGE | U.COPY_SRC | U.COPY_DST, label);
+    }
+    emptyActivation(n, label = "") {
+        return createBuffer(this.device, n * this.activationBytes, U.STORAGE | U.COPY_SRC | U.COPY_DST, label);
+    }
     w4(encoder, linear, x, rows, garbage=null) {
-        const y=this.emptyF32(rows*linear.outDim,`${linear.name}:out`);
+        const y=this.emptyActivation(rows*linear.outDim,`${linear.name}:out`);
         const p=paramBuffer(this.device,32,d=>{
             const vals=[rows,linear.inDim,linear.outDim,linear.inDim/8,linear.groups,linear.groupSize,linear.groupSize/8,rows*linear.outDim];
             vals.forEach((v,i)=>d.setUint32(i*4,v,true));
@@ -1323,7 +1544,7 @@ export class GPUOps {
         this.track(garbage,p); return y;
     }
     rms(encoder,x,rows,width,scale=null,garbage=null) {
-        const y=this.emptyF32(rows*width,"rms-out");
+        const y=this.emptyActivation(rows*width,"rms-out");
         const p=paramBuffer(this.device,32,d=>{
             d.setUint32(0,rows,true);d.setUint32(4,width,true);d.setUint32(8,scale?1:0,true);d.setFloat32(16,1e-6,true);
         });
@@ -1331,40 +1552,51 @@ export class GPUOps {
         this.track(garbage,p);return y;
     }
     addScale(encoder,a,b,n,scale=1,garbage=null) {
-        const y=this.emptyF32(n,"add-out");const p=paramBuffer(this.device,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,scale,true);});
+        const y=this.emptyActivation(n,"add-out");const p=paramBuffer(this.device,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,scale,true);});
         dispatch(encoder,this.p.add,bg(this.device,this.p.add,[a,b,y,p]),n,256);this.track(garbage,p);return y;
     }
     scale(encoder,a,n,s,garbage=null) {
-        const y=this.emptyF32(n,"scale-out");const p=paramBuffer(this.device,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,s,true);});
+        const y=this.emptyActivation(n,"scale-out");const p=paramBuffer(this.device,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,s,true);});
         dispatch(encoder,this.p.scale,bg(this.device,this.p.scale,[a,y,p]),n,256);this.track(garbage,p);return y;
     }
     geluMul(encoder,gate,up,n,garbage=null) {
-        const y=this.emptyF32(n,"gelu-mul");const p=uploadU32(this.device,new Uint32Array([n,0,0,0]));
+        const y=this.emptyActivation(n,"gelu-mul");const p=uploadU32(this.device,new Uint32Array([n,0,0,0]));
         dispatch(encoder,this.p.gelu,bg(this.device,this.p.gelu,[gate,up,y,p]),n,256);this.track(garbage,p);return y;
     }
     geluPle(encoder,gate,ple,rows,layer,garbage=null) {
-        const n=rows*256,y=this.emptyF32(n,"gelu-ple");const p=uploadU32(this.device,new Uint32Array([rows,layer,256,n]));
+        const n=rows*256,y=this.emptyActivation(n,"gelu-ple");const p=uploadU32(this.device,new Uint32Array([rows,layer,256,n]));
         dispatch(encoder,this.p.geluple,bg(this.device,this.p.geluple,[gate,ple,y,p]),n,256);this.track(garbage,p);return y;
     }
     normRope(encoder,x,rows,heads,hd,pos0,scale,ropeProp,base,garbage=null) {
-        const n=rows*heads*hd,y=this.emptyF32(n,"rope-out");
+        const n=rows*heads*hd,y=this.emptyActivation(n,"rope-out");
         const p=paramBuffer(this.device,48,d=>{
             [rows,heads,hd,pos0,Math.floor(ropeProp*hd/2),n,0,0].forEach((v,i)=>d.setUint32(i*4,v,true));
             d.setFloat32(32,1e-6,true);d.setFloat32(36,base,true);
         });
         dispatch(encoder,this.p.rope,bg(this.device,this.p.rope,[x,scale,y,p]),n);this.track(garbage,p);return y;
     }
-    attention(encoder,q,kcache,vcache,qrows,heads,hd,keylen,qpos0,sliding,window,garbage=null) {
+    writeCache(encoder, input, output, scales, rows, hd, start, garbage) {
+        const params = uploadU32(this.device, new Uint32Array([rows, hd, start, 0]));
+        const quantized = this.kvCacheDtype === "int8";
+        const bindings = quantized ? [input, output, scales, params] : [input, output, params];
+        dispatch(encoder, this.p.kvWrite, bg(this.device, this.p.kvWrite, bindings), quantized ? rows : rows * hd, quantized ? 64 : 128);
+        garbage.push(params);
+    }
+    attention(encoder,q,kcache,vcache,qrows,heads,hd,keylen,qpos0,sliding,window,garbage=null,probes=null,cache=null) {
         const ln=qrows*heads*keylen, logits=this.emptyF32(ln,"attn-logits");
         const p1=uploadU32(this.device,new Uint32Array([qrows,heads,hd,keylen,qpos0,sliding?1:0,window,ln]));
-        dispatch(encoder,this.p.qk,bg(this.device,this.p.qk,[q,kcache,logits,p1]),ln);this.track(garbage,p1);
+        dispatch(encoder,this.p.qk,bg(this.device,this.p.qk,[q,kcache,logits,p1,...(this.kvCacheDtype === "int8" ? [cache.kScale] : [])]),ln);this.track(garbage,p1);
         const probs=this.emptyF32(ln,"attn-probs"),p2=uploadU32(this.device,new Uint32Array([qrows*heads,keylen,0,0]));
         dispatch(encoder,this.p.softmax,bg(this.device,this.p.softmax,[logits,probs,p2]),qrows*heads);this.track(garbage,p2);this.track(garbage,logits);
-        const total=qrows*heads*hd,out=this.emptyF32(total,"attn-out"),p3=uploadU32(this.device,new Uint32Array([qrows,heads,hd,keylen,total,0,0,0]));
-        dispatch(encoder,this.p.aout,bg(this.device,this.p.aout,[probs,vcache,out,p3]),total);this.track(garbage,p3);this.track(garbage,probs);return out;
+        if (probes) {
+            probes.push({ name: "attentionScores", buffer: logits, count: ln, dtype: "fp32" });
+            probes.push({ name: "attentionProbabilities", buffer: probs, count: ln, dtype: "fp32" });
+        }
+        const total=qrows*heads*hd,out=this.emptyActivation(total,"attn-out"),p3=uploadU32(this.device,new Uint32Array([qrows,heads,hd,keylen,total,0,0,0]));
+        dispatch(encoder,this.p.aout,bg(this.device,this.p.aout,[probs,vcache,out,p3,...(this.kvCacheDtype === "int8" ? [cache.vScale] : [])]),total);this.track(garbage,p3);this.track(garbage,probs);return out;
     }
     pleMix(encoder,proj,normScale,tokenPle,rows,garbage=null) {
-        const n=rows*35*256,y=this.emptyF32(n,"ple-mix");const p=paramBuffer(this.device,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,1,true);});
+        const n=rows*35*256,y=this.emptyActivation(n,"ple-mix");const p=paramBuffer(this.device,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,1,true);});
         dispatch(encoder,this.p.plemix,bg(this.device,this.p.plemix,[proj,normScale,tokenPle,y,p]),n);this.track(garbage,p);return y;
     }
     headChunk(encoder,x,weightChunk,out,outOffset,rows,garbage=null) {

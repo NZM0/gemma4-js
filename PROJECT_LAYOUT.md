@@ -14,7 +14,8 @@ gemma4-js/
 ├── node-reference/
 ├── browser-tfjs-webgl-original/
 ├── browser-tfjs-webgl-distribution/
-├── custom-webgpu/
+├── custom-webgpu/             # unified base: FP32 / Native FP16 / INT8 KV
+│   └── tests/                  # base runtime development and regression tests
 ├── custom-webgpu-turbo/        # optimized independent runtime and tests
 ├── validation/                 # recorded Mac and iPhone results
 ├── serve_bundled.py             # trusted-LAN HTTPS Range server
@@ -24,4 +25,5 @@ gemma4-js/
 └── webgpu-distribution/         # local generated weights; not committed
 ```
 
-The five runtime paths are independent by design.
+The five runtime paths are grouped into two families. All base WebGPU precision
+presets share a single implementation; Turbo remains separate.

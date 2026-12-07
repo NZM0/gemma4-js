@@ -12,12 +12,12 @@
     >
 
     <title>
-        Gemma 4 — Custom WebGPU
+        Gemma 4 — Custom WebGPU Reference
     </title>
 
     <link
         rel="stylesheet"
-        href="./style.css"
+        href="./style.css?v=reference-1.0.0"
     >
 </head>
 
@@ -29,12 +29,12 @@
         </div>
 
         <h1>
-            Pure WebGPU Generator
+            Custom WebGPU Reference Generator
         </h1>
 
         <p>
             CORE + W4 PLE distribution · local or remote model source ·
-            custom WGSL kernels · KV cache · KV sharing · streaming text
+            configurable activation and KV storage · unchanged packed weights · streaming text
         </p>
     </header>
 
@@ -126,7 +126,32 @@
             02 / Runtime
         </h2>
 
+        <p>
+            Unified Reference runtime. FP32 and Native FP16 share one model implementation. Turbo remains separate.
+        </p>
         <div class="grid">
+            <label>Precision preset
+                <select id="preset">
+                    <option value="original">Original FP32</option>
+                    <option value="mixed" selected>Native FP16 Mixed</option>
+                    <option value="memory">Memory Efficient (INT8 KV)</option>
+                    <option value="aggressive">Aggressive (experimental)</option>
+                    <option value="custom">Custom</option>
+                </select>
+            </label>
+            <label>Activation storage
+                <select id="activation"><option value="fp32">FP32</option><option value="fp16" selected>Native FP16</option></select>
+            </label>
+            <label>Projection accumulation
+                <select id="accumulation"><option value="fp32">FP32</option><option value="fp16">FP16 (experimental)</option></select>
+            </label>
+            <label>Attention accumulation
+                <select id="attention-accumulation"><option value="fp32">FP32</option><option value="fp16">FP16 (experimental)</option></select>
+            </label>
+            <label>KV cache storage
+                <select id="kv-dtype"><option value="fp32">FP32</option><option value="fp16" selected>FP16</option><option value="int8">INT8</option></select>
+            </label>
+
             <label>
                 KV cache capacity
 
@@ -172,6 +197,11 @@
                     type="checkbox"
                 >
             </label>
+        </div>
+
+        <div class="precision-overview">
+            <p id="precision-summary"></p>
+            <p class="precision-note">Preload to apply precision settings.</p>
         </div>
 
         <div class="actions">
@@ -285,7 +315,7 @@
 
 <script
     type="module"
-    src="./main.js?v=github-release-1.0.0-rc3"
+    src="./main.js?v=reference-1.0.0"
 ></script>
 </body>
 </html>

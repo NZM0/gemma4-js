@@ -358,3 +358,25 @@ pre {
 .source-fields[hidden] {
     display: none;
 }
+
+
+/* Runtime precision summary: outside the settings grid. */
+.precision-overview {
+    margin-top: 16px;
+    padding: 10px 12px;
+    border: 1px solid #34343a;
+    border-radius: 8px;
+}
+
+.precision-overview p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+.precision-overview .precision-note {
+    margin-top: 3px;
+    color: #aaaab2;
+    font-size: 11px;
+}

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Gemma 4 — Custom WebGPU validation</title>
+    <link rel="stylesheet" href="../style.css">
+    <link rel="stylesheet" href="./test.css">
+</head>
+<body>
+<main>
+    <header>
+        <div class="eyebrow">GEMMA 4 / CUSTOM WEBGPU</div>
+        <h1>Custom WebGPU validation</h1>
+        <p>Compare FP32, native FP16 and INT8 KV in the unified engine. Historical F2 results are checked separately when the fixture matches.</p>
+        <p><a href="../index.html">Generator</a></p>
+    </header>
+    <section class="card">
+        <h2>01 / Kernel tests — no model weights</h2>
+        <p>Check the adapter feature, WGSL compilation, precision conversions, masks, cache append, and math with small CPU-expected fixtures.</p>
+        <button id="kernel">Run all kernel tests</button>
+    </section>
+    <section class="card">
+        <h2>02 / Model comparison</h2>
+        <p>Use the existing Custom WebGPU distribution with its BF16 tied head, not the Turbo core-no-head distribution. Full model comparisons are recommended on Mac first; the original BF16 head is large.</p>
+        <div class="grid">
+            <label>Model source
+                <select id="source">
+                    <option value="local">Local files</option>
+                    <option value="bundled">Same server / webgpu-distribution</option>
+                    <option value="remote">Remote / Hugging Face</option>
+                </select>
+            </label>
+            <label id="core-field">CORE file
+                <input id="core" type="file" accept=".safetensors">
+            </label>
+            <label id="ple-field">PLE W4 directory
+                <input id="ple" type="file" webkitdirectory multiple>
+            </label>
+            <label id="remote-field" hidden>Remote base URL
+                <input id="remote" type="url" value="https://huggingface.co/NZM0/gemma-4-E2B-it-webgpu-w4/resolve/main">
+            </label>
+            <label>Prefill tokens
+                <input id="context" type="number" min="8" max="1024" value="550">
+            </label>
+            <label>Forced decode tokens
+                <input id="forced" type="number" min="1" max="128" value="24">
+            </label>
+            <label>Max generated tokens per quality prompt
+                <input id="new-tokens" type="number" min="8" max="512" value="256">
+            </label>
+        </div>
+        <fieldset>
+            <legend>Modes — sequential, one model resident at a time</legend>
+            <label class="test-check"><input type="checkbox" name="mode" value="reference" checked> Original FP32</label>
+            <label class="test-check"><input type="checkbox" name="mode" value="mixed" checked> Native FP16 Mixed — FP32 accumulators</label>
+            <label class="test-check"><input type="checkbox" name="mode" value="memory" checked> Native FP16 Mixed + INT8 KV</label>
+            <label class="test-check"><input type="checkbox" name="mode" value="aggressive"> Native FP16 Aggressive — FP16 W4, QK, AV accumulators</label>
+        </fieldset>
+        <label class="test-check"><input id="quality" type="checkbox" checked> Run free-generation quality prompts</label>
+        <label class="test-check"><input id="diagnostic" type="checkbox" checked> Separate short-prompt full-layer diagnostics (native modes; excluded from timing)</label>
+        <div class="actions"><button id="compare">Run selected comparison</button></div>
+    </section>
+    <section class="card">
+        <h2>03 / Decode bottleneck audit — Mac</h2>
+        <p>Uses the model source above. Runs FP32 and Native FP16 Mixed only, with identical forced tokens and cache capacity. Does not repeat the quality or tensor diagnostics.</p>
+        <div class="grid">
+            <label>Audit prompt tokens
+                <input id="audit-context" type="number" min="8" max="1024" value="64">
+            </label>
+            <label>Timed decode tokens per condition
+                <input id="audit-tokens" type="number" min="8" max="128" value="24">
+            </label>
+            <label>Model order
+                <select id="audit-order">
+                    <option value="reference-first">FP32 → Mixed</option>
+                    <option value="mixed-first">Mixed → FP32</option>
+                </select>
+            </label>
+        </div>
+        <p>Two blocks per model, reversing the four tracking/pacing conditions in block 2. Includes a separate synchronized Forward / LM head / CPU phase measurement.</p>
+        <button id="audit">Run decode bottleneck audit</button>
+    </section>
+    <section class="card">
+        <h2>04 / Report</h2>
+        <p id="status" aria-live="polite">Idle</p>
+        <div class="actions">
+            <button id="save" disabled>Save JSON report</button>
+            <button id="recover" class="secondary">Load last partial report</button>
+        </div>
+        <pre id="trace" aria-live="polite"></pre>
+    </section>
+</main>
+<script type="module" src="./native-fp16-test.js"></script>
+</body>
+</html>

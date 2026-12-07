@@ -4,63 +4,15 @@ import {
     GPUW4Linear,
     SafeFileReader,
     uploadF32,
+    uploadF16,
+    readF16,
     createBuffer,
     readF32,
     topK,
-} from "./gpu-runtime.js?v=0.1.1";
+} from "./gpu-runtime.js";
 
 const U=GPUBufferUsage;
 const HIDDEN=1536, PLE=256, LAYERS=35, HEADS=8, MAX_SEQ_DEFAULT=512;
-
-function finiteStats(a) {
-    let finite = 0;
-    let nan = 0;
-    let inf = 0;
-    let min = Infinity;
-    let max = -Infinity;
-    let sum = 0;
-    let sumSq = 0;
-
-    for (let i = 0; i < a.length; i++) {
-        const v = a[i];
-
-        if (Number.isNaN(v)) {
-            nan++;
-            continue;
-        }
-
-        if (!Number.isFinite(v)) {
-            inf++;
-            continue;
-        }
-
-        finite++;
-        min = Math.min(min, v);
-        max = Math.max(max, v);
-        sum += v;
-        sumSq += v * v;
-    }
-
-    const mean = finite > 0 ? sum / finite : NaN;
-    const variance = finite > 0 ? Math.max(0, sumSq / finite - mean * mean) : NaN;
-
-    return {
-        count: a.length,
-        finite,
-        nan,
-        inf,
-        min: finite > 0 ? min : NaN,
-        max: finite > 0 ? max : NaN,
-        mean,
-        std: Number.isFinite(variance) ? Math.sqrt(variance) : NaN,
-    };
-}
-
-function formatStats(s) {
-    return (
-        `finite=${s.finite}/${s.count} ` + `nan=${s.nan} inf=${s.inf} ` + `min=${Number(s.min).toExponential(3)} ` + `max=${Number(s.max).toExponential(3)} ` + `mean=${Number(s.mean).toExponential(3)} ` + `std=${Number(s.std).toExponential(3)}`
-    );
-}
 
 function spec(i) {
     const full=(i+1)%5===0;
@@ -119,27 +71,50 @@ async function loadLayer(device,reader,i,progress) {
     return {i,s,linear,norm,skipScale};
 }
 
-class KVCache {
-    constructor(device,headDim,maxSeq,label) {
-        this.headDim=headDim;this.maxSeq=maxSeq;this.length=0;
-        this.k=createBuffer(device,maxSeq*headDim*4,U.STORAGE|U.COPY_DST|U.COPY_SRC,`${label}:k`);
-        this.v=createBuffer(device,maxSeq*headDim*4,U.STORAGE|U.COPY_DST|U.COPY_SRC,`${label}:v`);
+export class KVCache {
+    constructor(device, headDim, maxSeq, label, dtype = "fp16") {
+        if (!Number.isInteger(headDim) || headDim <= 0 || headDim % 4 !== 0 || !Number.isInteger(maxSeq) || maxSeq <= 0 || !["fp16", "fp32", "int8"].includes(dtype)) {
+            throw new Error("Invalid KV geometry or dtype");
+        }
+        Object.assign(this, { headDim, maxSeq, dtype, length: 0 });
+        this.elementBytes = { fp32: 4, fp16: 2, int8: 1 }[dtype];
+        const usage = U.STORAGE | U.COPY_DST | U.COPY_SRC;
+        this.k = createBuffer(device, maxSeq * headDim * this.elementBytes, usage, `${label}:k`);
+        this.v = createBuffer(device, maxSeq * headDim * this.elementBytes, usage, `${label}:v`);
+        if (dtype === "int8") {
+            this.kScale = createBuffer(device, maxSeq * 4, usage, `${label}:k-scale`);
+            this.vScale = createBuffer(device, maxSeq * 4, usage, `${label}:v-scale`);
+        }
     }
-    append(encoder,kNew,vNew,rows,startPos) {
-        if(startPos!==this.length) throw new Error(`KV append position ${startPos} != cache length ${this.length}`);
-        if(startPos+rows>this.maxSeq) throw new Error(`KV cache capacity ${this.maxSeq} exceeded`);
-        const off=startPos*this.headDim*4, bytes=rows*this.headDim*4;
-        encoder.copyBufferToBuffer(kNew,0,this.k,off,bytes);
-        encoder.copyBufferToBuffer(vNew,0,this.v,off,bytes);
-        this.length+=rows;
+    append(encoder, kNew, vNew, rows, startPos, ops, garbage) {
+        if (startPos !== this.length) throw new Error(`KV append position ${startPos} != cache length ${this.length}`);
+        if (!Number.isInteger(rows) || rows <= 0 || startPos + rows > this.maxSeq) throw new Error(`KV cache capacity ${this.maxSeq} exceeded`);
+        if (this.dtype !== "int8" && this.dtype === (ops?.activationDtype ?? this.dtype)) {
+            const offset = startPos * this.headDim * this.elementBytes;
+            const bytes = rows * this.headDim * this.elementBytes;
+            encoder.copyBufferToBuffer(kNew, 0, this.k, offset, bytes);
+            encoder.copyBufferToBuffer(vNew, 0, this.v, offset, bytes);
+        } else {
+            ops.writeCache(encoder, kNew, this.k, this.kScale, rows, this.headDim, startPos, garbage);
+            ops.writeCache(encoder, vNew, this.v, this.vScale, rows, this.headDim, startPos, garbage);
+        }
+        this.length += rows;
     }
-    dispose(){this.k.destroy();this.v.destroy();}
+    get allocatedBytes() { return this.k.size + this.v.size + (this.kScale?.size ?? 0) + (this.vScale?.size ?? 0); }
+    get usedBytes() { return this.length * (2 * this.headDim * this.elementBytes + (this.dtype === "int8" ? 8 : 0)); }
+    dispose() { this.k.destroy(); this.v.destroy(); this.kScale?.destroy(); this.vScale?.destroy(); }
 }
 
 export class Gemma4WebGPU {
-    constructor(device,reader,{maxSeq=MAX_SEQ_DEFAULT,lmChunkRows=4096,log=()=>{}}={}) {
+    constructor(device, reader, { maxSeq = MAX_SEQ_DEFAULT, lmChunkRows = 4096, log = () => {}, activationDtype = "fp32", accumulation = "fp32", attentionAccumulation = accumulation, kvCacheDtype = activationDtype } = {}) {
         Object.assign(this,{device,reader,maxSeq,lmChunkRows,log});
-        this.ops=new GPUOps(device);
+        this.ops = new GPUOps(device, { activationDtype, accumulation, attentionAccumulation, kvCacheDtype });
+        this.activationDtype = activationDtype;
+        this.activationBytes = this.ops.activationBytes;
+        this.uploadActivation = activationDtype === "fp16" ? uploadF16 : uploadF32;
+        this.readActivation = activationDtype === "fp16" ? readF16 : readF32;
+        this.accumulation = accumulation;
+        this.kvCacheDtype = kvCacheDtype;
         this.layers=[];
         this.caches=[];
         this.shared={};
@@ -161,7 +136,7 @@ export class Gemma4WebGPU {
             const layer=await loadLayer(this.device,this.reader,i);
             this.layers.push(layer);
             if(!layer.s.shared) {
-                this.caches[i]=new KVCache(this.device,layer.s.headDim,this.maxSeq,`layer${i}`);
+                this.caches[i]=new KVCache(this.device,layer.s.headDim,this.maxSeq,`layer${i}`, this.kvCacheDtype);
             } else {
                 this.caches[i]=null;
             }
@@ -178,7 +153,7 @@ export class Gemma4WebGPU {
                 "model.language_model.embed_tokens.weight",start*rowBytes,rows*rowBytes
             );
             const buffer=this.device.createBuffer({
-                size:Math.max(4,(ab.byteLength+3)&~3),
+                size:Math.max(4, Math.ceil(ab.byteLength / 4) * 4),
                 usage:U.STORAGE|U.COPY_DST,
                 label:`lm-head:${start}`,
             });
@@ -199,17 +174,28 @@ export class Gemma4WebGPU {
         const embedPromise = this.reader.bf16Rows("model.language_model.embed_tokens.weight", tokenIds);
 
         const pleGpuPromise = (typeof this.reader.pleRowsToGpu === "function")
-            ? this.reader.pleRowsToGpu(this.device,tokenIds)
+            ? this.reader.pleRowsToGpu(this.device, tokenIds, this.activationDtype)
             : this.reader
                 .bf16Rows("model.language_model.embed_tokens_per_layer.weight", tokenIds)
-                .then(ple => uploadF32(this.device, ple, U.STORAGE, "token-ple"));
+                .then(ple => this.uploadActivation(this.device, ple, U.STORAGE, "token-ple"));
 
-        const [embed,ple] = await Promise.all([embedPromise, pleGpuPromise]);
+        const results = await Promise.allSettled([embedPromise, pleGpuPromise]);
+        const [embedResult, pleResult] = results;
 
-        return {
-            embed:uploadF32(this.device,embed,U.STORAGE,"token-embed"),
-            ple,
-        };
+        if (embedResult.status !== "fulfilled" || pleResult.status !== "fulfilled") {
+            if (pleResult.status === "fulfilled") pleResult.value.destroy();
+            throw (embedResult.status === "rejected" ? embedResult.reason : pleResult.reason);
+        }
+
+        try {
+            return {
+                embed: this.uploadActivation(this.device, embedResult.value, U.STORAGE, "token-embed"),
+                ple: pleResult.value,
+            };
+        } catch (error) {
+            pleResult.value.destroy();
+            throw error;
+        }
     }
 
     encodeLayer(encoder,layer,hidden,perLayer,rows,startPos,garbage,probes=null) {
@@ -245,7 +231,7 @@ export class Gemma4WebGPU {
             const v=probe("vNorm", ops.rms(encoder,vRaw,rows,s.headDim,null,garbage), rows*s.headDim);
             trash(kRaw);trash(vRaw);
             cache=this.caches[layer.i];
-            cache.append(encoder,k,v,rows,startPos);
+            cache.append(encoder,k,v,rows,startPos,ops,garbage);
             trash(k);trash(v);
             if(s.storeShared) this.shared[s.attentionType]=cache;
         }
@@ -255,7 +241,7 @@ export class Gemma4WebGPU {
             "attentionContext",
             ops.attention(
                 encoder,q,cache.k,cache.v,rows,HEADS,s.headDim,startPos+rows,startPos,
-                !s.full,512,garbage
+                !s.full,512,garbage,probes,cache
             ),
             rows*HEADS*s.headDim
         );
@@ -308,9 +294,14 @@ export class Gemma4WebGPU {
         trash(ffwResidual);trash(pn);
         return out;
     }
-    async forward(tokenIds,startPos,{diagnostic=false}={}) {
+    async forward(tokenIds, startPos, { diagnostic = false, onDiagnostic = null } = {}) {
         if(!this.loaded) throw new Error("Model not loaded.");
-        const rows=tokenIds.length, inp=await this.inputBuffers(tokenIds);
+        const rows = tokenIds.length;
+        if (!rows || !Number.isInteger(startPos) || startPos < 0 || startPos + rows > this.maxSeq) {
+            throw new Error("Invalid token block or KV cache capacity exceeded");
+        }
+        const diagnostics = diagnostic ? await import("./diagnostic-stats.js") : null;
+        const inp = await this.inputBuffers(tokenIds);
 
         // Top-level embedding + PLE projection.
         let encoder=this.device.createCommandEncoder();
@@ -324,16 +315,19 @@ export class Gemma4WebGPU {
         for(const b of garbage)b.destroy();
 
         if (diagnostic) {
-            const hiddenProbe = await readF32(this.device, hidden, rows * HIDDEN);
-            const pleProbe = await readF32(this.device, perLayer, rows * 35 * PLE);
+            const hiddenProbe = await this.readActivation(this.device, hidden, rows * HIDDEN);
+            const pleProbe = await this.readActivation(this.device, perLayer, rows * 35 * PLE);
 
-            this.log(
-                `[diag top hidden] ${formatStats(finiteStats(hiddenProbe))}`
-            );
-
-            this.log(
-                `[diag top PLE]    ${formatStats(finiteStats(pleProbe))}`
-            );
+            for (const [name, values] of [["embedding", hiddenProbe], ["perLayerInput", pleProbe]]) {
+                const stats = diagnostics.finiteStats(values);
+                this.log(`[diag ${name}] ${diagnostics.formatStats(stats)}`);
+                onDiagnostic?.({ layer: -1, name, dtype: this.activationDtype, ...stats });
+                if (stats.nan || stats.inf) {
+                    hidden.destroy();
+                    perLayer.destroy();
+                    throw new Error(`Non-finite top-level activation: ${name}`);
+                }
+            }
         }
 
         // One queue submission per layer. Buffers are never read back to CPU.
@@ -341,7 +335,7 @@ export class Gemma4WebGPU {
             encoder=this.device.createCommandEncoder();
             garbage=[];
 
-            const stageProbes = diagnostic && layer.i === 1 ? [] : null;
+            const stageProbes = diagnostic ? [] : null;
 
             const next=this.encodeLayer(
                 encoder,
@@ -358,21 +352,25 @@ export class Gemma4WebGPU {
             hidden=next;
 
             if (stageProbes) {
-                this.log("[diag layer 01 stages]");
+                this.log(`[diag layer ${String(layer.i).padStart(2, "0")} stages]`);
 
                 for (const p of stageProbes) {
-                    const values = await readF32(this.device, p.buffer, p.count);
-                    const stats = finiteStats(values);
+                    const read = p.dtype === "fp32" ? readF32 : this.readActivation;
+                    const values = await read(this.device, p.buffer, p.count);
+                    const stats = diagnostics.finiteStats(values);
 
                     this.log(
-                        `  ${p.name.padEnd(20)} ${formatStats(stats)}`
+                        `  ${p.name.padEnd(20)} ${diagnostics.formatStats(stats)}`
                     );
 
+                    onDiagnostic?.({ layer: layer.i, name: p.name, dtype: p.dtype ?? this.activationDtype, ...stats });
                     if (stats.nan > 0 || stats.inf > 0) {
                         for(const b of garbage)b.destroy();
+                        hidden.destroy();
+                        perLayer.destroy();
 
                         throw new Error(
-                            `First non-finite Layer 1 stage: ${p.name}.`
+                            `First non-finite layer ${layer.i} stage: ${p.name}.`
                         );
                     }
                 }
@@ -380,20 +378,7 @@ export class Gemma4WebGPU {
 
             for(const b of garbage)b.destroy();
 
-            if (diagnostic) {
-                const hiddenValues = await readF32(this.device, hidden, rows * HIDDEN);
-                const stats = finiteStats(hiddenValues);
 
-                this.log(
-                    `[diag layer ${String(layer.i).padStart(2,"0")}] ` + formatStats(stats)
-                );
-
-                if (stats.nan > 0 || stats.inf > 0) {
-                    throw new Error(
-                        `First non-finite hidden state detected at layer ${layer.i}.`
-                    );
-                }
-            }
         }
 
         // perLayer is no longer needed after layer 34 was submitted.
@@ -402,12 +387,21 @@ export class Gemma4WebGPU {
         encoder=this.device.createCommandEncoder();
         garbage=[];
         const final=this.ops.rms(encoder,hidden,rows,HIDDEN,this.finalNorm,garbage);
-        const last=this.ops.emptyF32(HIDDEN,"last-hidden");
-        encoder.copyBufferToBuffer(final,(rows-1)*HIDDEN*4,last,0,HIDDEN*4);
+        const last=this.ops.emptyActivation(HIDDEN,"last-hidden");
+        encoder.copyBufferToBuffer(final,(rows - 1) * HIDDEN * this.activationBytes, last, 0, HIDDEN * this.activationBytes);
         garbage.push(hidden,final);
         this.device.queue.submit([encoder.finish()]);
         for(const b of garbage)b.destroy();
 
+        if (diagnostic) {
+            const stats = diagnostics.finiteStats(await this.readActivation(this.device, last, HIDDEN));
+            this.log(`[diag final hidden] ${diagnostics.formatStats(stats)}`);
+            onDiagnostic?.({ layer: 35, name: "finalHidden", dtype: this.activationDtype, ...stats });
+            if (stats.nan || stats.inf) {
+                last.destroy();
+                throw new Error("Non-finite final hidden state");
+            }
+        }
         return last;
     }
     async logits(lastHidden,{diagnostic=false}={}) {
@@ -419,14 +413,19 @@ export class Gemma4WebGPU {
         }
         this.device.queue.submit([encoder.finish()]);
         for(const b of garbage)b.destroy();
-        const out=await readF32(this.device,logits,this.vocab);
-        logits.destroy();
+        let out;
+        try {
+            out = await readF32(this.device, logits, this.vocab);
+        } finally {
+            logits.destroy();
+        }
 
         if (diagnostic) {
-            const stats = finiteStats(out);
+            const diagnostics = await import("./diagnostic-stats.js");
+            const stats = diagnostics.finiteStats(out);
 
             this.log(
-                `[diag logits] ${formatStats(stats)}`
+                `[diag logits] ${diagnostics.formatStats(stats)}`
             );
 
             this.log(
@@ -443,6 +442,7 @@ export class Gemma4WebGPU {
         startPos,
         {
             diagnostic = false,
+            onDiagnostic = null,
         } = {}
     ) {
         const h = await this.forward(
@@ -450,17 +450,16 @@ export class Gemma4WebGPU {
             startPos,
             {
                 diagnostic,
+                onDiagnostic,
             }
         );
 
-        const l = await this.logits(
-            h,
-            {
-                diagnostic,
-            }
-        );
-
-        h.destroy();
+        let l;
+        try {
+            l = await this.logits(h, { diagnostic });
+        } finally {
+            h.destroy();
+        }
 
         const finiteLogits = l.reduce((n, v) => n + (Number.isFinite(v) ? 1 : 0), 0);
 
@@ -483,9 +482,10 @@ export class Gemma4WebGPU {
         let bytes=0, caches=0;
         for(const c of this.caches) if(c) {
             caches++;
-            bytes+=c.length*c.headDim*4*2;
+            bytes += c.usedBytes;
         }
-        return {caches,bytes};
+        const allocatedBytes = this.caches.reduce((sum, c) => sum + (c ? c.allocatedBytes : 0), 0);
+        return { caches, bytes, allocatedBytes, dtype: this.kvCacheDtype, elementBytes: { fp32: 4, fp16: 2, int8: 1 }[this.kvCacheDtype] };
     }
 
     dispose() {

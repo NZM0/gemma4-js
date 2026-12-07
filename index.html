@@ -2,47 +2,58 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Gemma 4 JavaScript Runtimes</title>
-    <style>
-        body{font-family:system-ui,sans-serif;max-width:960px;margin:40px auto;padding:0 20px;line-height:1.5}
-        .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
-        a{display:block;border:1px solid #ccc;border-radius:12px;padding:20px;text-decoration:none;color:inherit}
-        code{font-family:ui-monospace,monospace}
-    </style>
+    <link rel="stylesheet" href="./runtime-home.css">
 </head>
 <body>
-    <h1>Gemma 4 JavaScript Runtimes</h1>
-    <p>Five independent implementations / execution paths.</p>
-    <div class="grid">
-        <a href="./custom-webgpu-turbo/">
-            <strong>Custom WebGPU / WGSL Turbo</strong><br>
-            Optimized runtime. Local and same-server INT8 / INT4; remote BF16 and Turbo INT8 / INT4.
-        </a>
-        <a href="./browser-tfjs-webgl-original/">
-            <strong>TensorFlow.js WebGL / Original</strong><br>
-            Original QAT checkpoint. Research/reference.
-        </a>
-        <a href="./browser-tfjs-webgl-distribution/">
-            <strong>TensorFlow.js WebGL / Distribution</strong><br>
-            CORE + W4 PLE shards. Readable compact reference.
-        </a>
-        <a href="./custom-webgpu/">
-            <strong>Custom WebGPU</strong><br>
-            Fast runtime. Local files or Remote/Hugging Face.
-        </a>
-        <a href="./node-reference/README.md">
-            <strong>Node Reference</strong><br>
-            Dense BF16 TensorFlow.js reference.
-        </a>
-    </div>
-
-    <hr>
-    <p>
-        Model distribution:
-        <a href="https://huggingface.co/NZM0/gemma-4-E2B-it-webgpu-w4">
-            NZM0/gemma-4-E2B-it-webgpu-w4
-        </a>
-    </p>
+    <main>
+        <header>
+            <p class="eyebrow">GEMMA4-JS</p>
+            <h1>Gemma 4 JavaScript Runtimes</h1>
+            <p class="intro">Two runtime families. Shared model architecture, different execution and precision choices.</p>
+        </header>
+        <section>
+            <h2>01 / Custom WebGPU</h2>
+            <p class="description">Independent WGSL inference engines for deployment, optimization and regression testing.</p>
+            <div class="grid">
+                <article>
+                    <p class="tag">Optimized runtime</p>
+                    <h3><a href="./custom-webgpu-turbo/">WGSL Turbo</a></h3>
+                    <p>Parallel prefill, optimized kernels and cache management. BF16, INT8 or INT4 tied head depending on model source.</p>
+                </article>
+                <article>
+                    <p class="tag">Base runtime</p>
+                    <h3><a href="./custom-webgpu/">Custom WebGPU</a></h3>
+                    <p>FP32 or Native FP16 activation, selectable KV cache precision and accumulation presets.</p>
+                </article>
+            </div>
+        </section>
+        <section>
+            <h2>02 / TensorFlow.js references</h2>
+            <p class="description">Readable independent implementations for studying model internals and debugging. Not a claim of bitwise parity with Google's runtime.</p>
+            <div class="grid">
+                <article>
+                    <p class="tag">Browser · Original checkpoint</p>
+                    <h3><a href="./browser-tfjs-webgl-original/">WebGL / Original</a></h3>
+                    <p>Original Google QAT checkpoint with TensorFlow.js computation.</p>
+                </article>
+                <article>
+                    <p class="tag">Browser · Compact distribution</p>
+                    <h3><a href="./browser-tfjs-webgl-distribution/">WebGL / Distribution</a></h3>
+                    <p>CORE and W4 PLE shards. Readable compact reference.</p>
+                </article>
+                <article>
+                    <p class="tag">Node.js · Dense checkpoint</p>
+                    <h3><a href="./node-reference/README.md">Node Reference</a></h3>
+                    <p>Dense BF16 source weights with TensorFlow.js computation.</p>
+                </article>
+            </div>
+        </section>
+        <footer>
+            <h2>Model distribution</h2>
+            <a href="https://huggingface.co/NZM0/gemma-4-E2B-it-webgpu-w4">NZM0/gemma-4-E2B-it-webgpu-w4</a>
+        </footer>
+    </main>
 </body>
 </html>

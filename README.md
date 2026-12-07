@@ -1,12 +1,12 @@
 # gemma4-js
 
-> WGSL Turbo Prefill update — December 2026 (INT8 validated on Mac and iPhone)
+> Custom WebGPU Reference 1.0.0 — December 2026 (unified FP32 / Native FP16 / INT8 KV)
 
 A from-scratch JavaScript port / runtime project for **Gemma 4 E2B-it**.
 
-This repository keeps five execution paths intentionally separate so the fast
-browser runtime, readable TensorFlow.js references, and the dense Node.js
-reference can be studied independently.
+This repository contains five execution paths in two runtime families: Custom
+WebGPU (base and Turbo) and TensorFlow.js (three research references). The base
+WebGPU runtime shares one implementation across its supported precision settings.
 
 ## Live site
 
@@ -54,8 +54,10 @@ custom-webgpu/
 
 The fifth path is `custom-webgpu-turbo/`: the independent optimized WGSL runtime, with BF16, INT8 and INT4 tied embedding/LM-head modes. See [WGSL Turbo](WGSL-TURBO.md).
 
-The implementations are **not** merged into a common model implementation on
-purpose.
+The base WebGPU precision presets share a single model implementation, reader,
+tokenizer and WGSL source generator in `custom-webgpu/`. Turbo and the three
+TensorFlow.js paths remain independent; Turbo has not yet inherited the native
+FP16 changes described below.
 
 ## Recommended runtime
 
@@ -76,6 +78,21 @@ No local model checkpoint is required.
 
 The same runtime retains **Local files** mode for offline use, research,
 modified weights, and debugging.
+
+## Custom WebGPU: unified precision runtime
+
+The base runtime defaults to Native FP16 Mixed (FP16 storage with FP32
+accumulation). Original FP32 is available on adapters without `shader-f16`.
+Memory Efficient additionally uses symmetric INT8 KV storage. Aggressive and
+custom FP16 accumulation settings are experimental. The existing QAT INT4 body,
+W4 PLE and BF16 tied head distribution is unchanged. Turbo's INT8/INT4 head
+formats are not supported by this base runtime.
+
+See [Custom WebGPU](custom-webgpu/README.md) for settings, API, measured results,
+limitations and release checks. The base runtime is a WebGPU regression reference,
+not an independently verified Google BF16 implementation. Developer tests are grouped in `custom-webgpu/tests/`, separate from normal
+generation and not linked from the public UI. The preview-only FP16 directory is not part
+of the release; use `custom-webgpu/` for all base precision presets.
 
 ## WGSL Turbo: optimized prefill
 

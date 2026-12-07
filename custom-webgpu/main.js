@@ -1,11 +1,5 @@
-import {
-    CorePlusRemoteW4PleReader,
-    CorePlusW4PleShardReader
-} from "./gpu-runtime.js?v=github-release-1.0.0-rc3";
-
-import {
-    Gemma4WebGPU
-} from "./gemma4-webgpu.js?v=github-release-1.0.0-rc3";
+import { presets, validatePrecision } from "./precision-config.js";
+import { selectRuntime } from "./reference-runtime.js";
 
 import {
     Gemma4Tokenizer
@@ -27,6 +21,7 @@ const generateBtn = $("#generate");
 const stopBtn = $("#stop");
 
 let model = null;
+let currentDevice = null;
 let tokenizer = null;
 let reader = null;
 
@@ -43,6 +38,43 @@ function syncSourceUi() {
         remote.hidden = mode !== "remote";
     }
 }
+
+const precisionFields = {
+    activationDtype: $("#activation"),
+    accumulation: $("#accumulation"),
+    attentionAccumulation: $("#attention-accumulation"),
+    kvCacheDtype: $("#kv-dtype"),
+};
+function readPrecision() {
+    return validatePrecision(Object.fromEntries(Object.entries(precisionFields).map(([key, field]) => [key, field.value])));
+}
+function syncPrecision() {
+    const original = precisionFields.activationDtype.value === "fp32";
+    for (const [key, field] of Object.entries(precisionFields)) {
+        if (key === "activationDtype") continue;
+        if (original) field.value = "fp32";
+        field.disabled = original;
+    }
+    const precision = readPrecision();
+    const format = value => value.toUpperCase();
+
+    $("#precision-summary").textContent = [
+        `${format(precision.activationDtype)} activation`,
+        `${format(precision.accumulation)} projection MAC`,
+        `${format(precision.attentionAccumulation)} attention MAC`,
+        `${format(precision.kvCacheDtype)} KV`
+    ].join(" · ");
+}
+$("#preset").onchange = () => {
+    const config = presets[$("#preset").value];
+    if (config) for (const [key, field] of Object.entries(precisionFields)) field.value = config[key];
+    syncPrecision();
+};
+for (const field of Object.values(precisionFields)) field.onchange = () => {
+    $("#preset").value = "custom";
+    syncPrecision();
+};
+syncPrecision();
 
 let stopRequested = false;
 
@@ -93,7 +125,7 @@ function estimate(header) {
     };
 }
 
-async function requestGPU() {
+async function requestGPU(requiredFeatures) {
     if (!navigator.gpu) {
         throw new Error("WebGPU unavailable. Open http://localhost, not http://[::].");
     }
@@ -106,9 +138,16 @@ async function requestGPU() {
         throw new Error("No WebGPU adapter.");
     }
 
-    const device = await adapter.requestDevice();
+    log("shader-f16:", adapter.features.has("shader-f16"));
+    if (requiredFeatures.includes("shader-f16") && !adapter.features.has("shader-f16")) {
+        throw new Error("Native FP16 is not available. Select the Original FP32 preset.");
+    }
+    const device = await adapter.requestDevice({ requiredFeatures });
 
-    device.lost.then(info => log("DEVICE LOST:", info.message));
+    device.lost.then(info => {
+        if (info.reason !== "destroyed") log("DEVICE LOST:", info.message);
+    });
+    device.addEventListener("uncapturederror", event => log("GPU ERROR:", event.error.message));
 
     return device;
 }
@@ -176,6 +215,20 @@ loadBtn.onclick = async () => {
     setStatus("LOADING");
 
     try {
+        if (model) {
+            model.dispose();
+            model = null;
+        }
+        currentDevice?.destroy();
+        currentDevice = null;
+        reader = null;
+
+        const precision = readPrecision();
+        const { runtime, Gemma4WebGPU, requiredFeatures } = await selectRuntime(precision);
+        const { CorePlusRemoteW4PleReader, CorePlusW4PleShardReader } = runtime;
+        const device = await requestGPU(requiredFeatures);
+        currentDevice = device;
+
         if (!tokenizer) {
             await loadTokenizer();
         }
@@ -245,9 +298,10 @@ loadBtn.onclick = async () => {
 
         log("========================================");
 
-        log("CUSTOM WEBGPU / LOCAL + REMOTE DISTRIBUTION");
+        log("CUSTOM WEBGPU / REFERENCE");
 
-        log("build          : github-release-1.0.0-rc3");
+        log("build          : reference-1.0.0");
+        log("precision      :", JSON.stringify(precision));
 
         log("========================================");
 
@@ -291,25 +345,31 @@ loadBtn.onclick = async () => {
 
         log("total        :", fmtBytes(size.total));
 
-        const device = await requestGPU();
-
         log("");
 
         log("[WebGPU limits]");
 
         log("maxBufferSize:", fmtBytes(Number(device.limits.maxBufferSize)));
 
-        model = new Gemma4WebGPU(
-            device,
-            reader,
-            {
-                maxSeq: Number($("#max-seq").value),
+        // Capture validation errors during pipeline construction without compiling a duplicate set.
+        device.pushErrorScope("validation");
+        try {
+            model = new Gemma4WebGPU(
+                device,
+                reader,
+                {
+                    maxSeq: Number($("#max-seq").value),
 
-                lmChunkRows: Number($("#lm-chunk").value),
+                    lmChunkRows: Number($("#lm-chunk").value),
+                    ...precision,
+                    log,
+                }
+            );
 
-                log,
-            }
-        );
+        } finally {
+            const gpuError = await device.popErrorScope();
+            if (gpuError) throw new Error(gpuError.message);
+        }
 
         const t0 = performance.now();
 
@@ -331,9 +391,12 @@ loadBtn.onclick = async () => {
 
         setStatus("ERROR");
 
-        model?.dispose();
+        try { model?.dispose(); } catch (cleanupError) { log("Cleanup:", cleanupError.message); }
 
         model = null;
+        currentDevice?.destroy();
+        currentDevice = null;
+        reader = null;
     } finally {
         loadBtn.disabled = false;
     }
@@ -351,11 +414,12 @@ generateBtn.onclick = async () => {
     }
 
     const maxNewTokens = Number($("#max-new-tokens").value);
-    const maxSeq = Number($("#max-seq").value);
+    const maxSeq = model.maxSeq;
 
     stopRequested = false;
 
     generateBtn.disabled = true;
+    loadBtn.disabled = true;
 
     stopBtn.disabled = false;
 
@@ -550,6 +614,7 @@ generateBtn.onclick = async () => {
         setStatus("ERROR");
     } finally {
         generateBtn.disabled = false;
+        loadBtn.disabled = false;
 
         stopBtn.disabled = true;
     }
