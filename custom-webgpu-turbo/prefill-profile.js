@@ -35,6 +35,7 @@ async function applyPrefillProfileUnlocked(model, profile, overrides = {}) {
     if (config.fusion) await ops.preparePrefillGate();
     if (variant) await ops.preparePrefillVariant(variant);
 
+    if (ops.prepareMixedTile) await ops.prepareMixedTile(config.rows, variant ? ops.prefillVariants.get(variant).config : null);
     ops.setPrefillTile(config.rows);
     ops.setPrefillVariant(variant);
     ops.setPrefillGate(config.fusion);
@@ -99,3 +100,5 @@ async function tuneUnlocked(model, ids, log, managed) {
         } else reset();
     }
 }
+
+export const TURBO_BUILD = "turbo-1.0.0";

@@ -1,19 +1,26 @@
-import { applyPrefillProfile, tunePrefillProfile } from "./prefill-profile.js?v=cache-state-b1";
-import { loadBundled } from "./bundled-loader.js?v=turbo-prefill-v2";
-import { TurboHeadReader } from "./head-reader.js?v=turbo-phase3d-vector";
-import { validateShaders, GPUProfiler } from "./gpu-runtime.js?v=turbo-prefill-v2";
+import { resolvePrecisionPreset, requiresShaderF16 } from "./precision-config.js";
+import { assertTurboBuild, TURBO_RELEASE } from "./build-info.js";
+import { applyPrefillProfile, tunePrefillProfile } from "./prefill-profile.js";
+import { loadBundled } from "./bundled-loader.js";
+import { TurboHeadReader } from "./head-reader.js";
+import { GPUProfiler } from "./gpu-runtime.js";
 import {
     CorePlusRemoteW4PleReader,
     CorePlusW4PleShardReader
-} from "./gpu-runtime.js?v=turbo-prefill-v2";
+} from "./gpu-runtime.js";
 
 import {
     Gemma4WebGPU
-} from "./gemma4-webgpu.js?v=cache-state-b1";
+} from "./gemma4-webgpu.js";
 
 import {
     Gemma4Tokenizer
-} from "./standalone-tokenizer.js?v=0.1.1";
+} from "./standalone-tokenizer.js";
+
+export const TURBO_BUILD = TURBO_RELEASE;
+
+// Fail before any UI handler or tokenizer/model fetch is installed.
+assertTurboBuild();
 
 const profileRequested = new URLSearchParams(location.search).get("profile") === "1";
 const $ = selector => document.querySelector(selector);
@@ -105,9 +112,9 @@ function estimate(header) {
     };
 }
 
-async function requestGPU() {
+async function requestAdapter() {
     if (!navigator.gpu) {
-        throw new Error("WebGPU unavailable. Open http://localhost, not http://[::].");
+        throw new Error("WebGPU unavailable. Use HTTPS or localhost with a WebGPU-capable browser.");
     }
 
     const adapter = await navigator.gpu.requestAdapter({
@@ -118,12 +125,19 @@ async function requestGPU() {
         throw new Error("No WebGPU adapter.");
     }
 
+    return adapter;
+}
+
+async function requestGPU(adapter, precision) {
     const info = adapter.info;
     adapterIdentity = info ? [info.vendor, info.architecture, info.device, info.description].join("|") : "";
     autoSession = null;
     const timestampSupported = adapter.features.has("timestamp-query");
     const device = await adapter.requestDevice({
-        requiredFeatures: profileRequested && timestampSupported ? ["timestamp-query"] : [],
+        requiredFeatures: [
+            ...(profileRequested && timestampSupported ? ["timestamp-query"] : []),
+            ...(requiresShaderF16(precision) ? ["shader-f16"] : [])
+        ],
     });
     if (profileRequested) log("GPU profiling:", timestampSupported ? "timestamp-query enabled" : "unsupported; normal generation only");
 
@@ -131,12 +145,6 @@ async function requestGPU() {
     device.addEventListener("uncapturederror", event => {
         log("GPU ERROR:", event.error.message);
     });
-    try {
-        await validateShaders(device, log);
-    } catch (error) {
-        device.destroy();
-        throw error;
-    }
 
     return device;
 }
@@ -192,6 +200,31 @@ $("#model-source").onchange = syncSourceUi;
 
 syncSourceUi();
 
+function syncPrecisionUi() {
+    $("#precision-custom").hidden = $("#precision-preset").value !== "custom";
+    const act = $("#activation-dtype").value;
+    for (const option of $("#projection-dtype").options) {
+        option.disabled = option.value !== "fp32" && !(act === "native-fp16" && option.value === "fp16") && !(act === "int8" && option.value === "int8");
+    }
+    if ($("#projection-dtype").selectedOptions[0]?.disabled) $("#projection-dtype").value = "fp32";
+}
+for (const id of ["#precision-preset", "#kv-dtype", "#activation-dtype", "#projection-dtype"]) $(id).onchange = syncPrecisionUi;
+syncPrecisionUi();
+
+function selectedPrecision(adapter) {
+    const {preset, precision} = resolvePrecisionPreset($("#precision-preset").value, adapter.features.has("shader-f16"), {
+        kvCacheDtype: $("#kv-dtype").value,
+        attentionDtype: "fp32",
+        activationDtype: $("#activation-dtype").value,
+        projectionDtype: $("#projection-dtype").value,
+        projectionStorage: "native"
+    });
+    log("Selected precision:", preset);
+    return {...precision, integerDot: $("#integer-dot").value};
+}
+
+log("WGSL Turbo", TURBO_RELEASE, "— build verified");
+
 $("#clear").onclick = () => {
     output.textContent = "";
 };
@@ -204,12 +237,17 @@ loadBtn.onclick = async () => {
     setStatus("LOADING");
 
     try {
+        assertTurboBuild();
+        const adapter = await requestAdapter();
+        const precision = selectedPrecision(adapter);
+        $("#precision-capability").textContent = `shader-f16: ${adapter.features.has("shader-f16") ? "supported" : "unavailable"}. Precision is fixed until the next preload.`;
         if (!tokenizer) {
             await loadTokenizer();
         }
 
         model?.dispose();
         model = null;
+        reader = null;
         activeDevice?.destroy();
         activeDevice = null;
         const sourceMode = $("#model-source").value;
@@ -300,7 +338,7 @@ loadBtn.onclick = async () => {
 
         log("CUSTOM WEBGPU / LOCAL + REMOTE DISTRIBUTION");
 
-        log("build          : turbo-phase4-hf");
+        log("build          :", TURBO_RELEASE);
 
         log("========================================");
 
@@ -347,7 +385,7 @@ loadBtn.onclick = async () => {
 
         log("total        :", fmtBytes(size.total));
 
-        const device = await requestGPU();
+        const device = await requestGPU(adapter, precision);
         activeDevice = device;
 
         log("");
@@ -356,26 +394,37 @@ loadBtn.onclick = async () => {
 
         log("maxBufferSize:", fmtBytes(Number(device.limits.maxBufferSize)));
 
-        model = new Gemma4WebGPU(
-            device,
-            reader,
-            {
-                maxSeq: Number($("#max-seq").value),
-                headReader,
-
-                lmChunkRows: Number($("#lm-chunk").value),
-
-                log,
-            }
-        );
-
         const t0 = performance.now();
+        device.pushErrorScope("out-of-memory");
+        device.pushErrorScope("validation");
+        try {
+            model = new Gemma4WebGPU(
+                device,
+                reader,
+                {
+                    maxSeq: Number($("#max-seq").value),
+                    ...precision,
+                    headReader,
 
-        model.ops.fusionEnabled = new URLSearchParams(location.search).get("fusion") !== "off";
-        log("paired projection fusion:", model.ops.fusionEnabled ? "ON" : "OFF");
-        model.ops.vectorEnabled = new URLSearchParams(location.search).get("vector") !== "off";
-        log("packed vector kernels:", model.ops.vectorEnabled ? "ON" : "OFF");
-        await model.load();
+                    lmChunkRows: Number($("#lm-chunk").value),
+
+                    log,
+                }
+            );
+
+
+            model.ops.fusionEnabled = new URLSearchParams(location.search).get("fusion") !== "off";
+            log("paired projection fusion:", model.ops.fusionEnabled ? "ON" : "OFF");
+            model.ops.vectorEnabled = new URLSearchParams(location.search).get("vector") !== "off";
+            log("packed vector kernels:", model.ops.vectorEnabled ? "ON" : "OFF");
+            await model.load();
+        } finally {
+            const validation = await device.popErrorScope();
+            const memory = await device.popErrorScope();
+            if (validation || memory) throw new Error([validation, memory].filter(Boolean).map(e => e.message).join(" / "));
+        }
+        log("Mixed precision:", JSON.stringify(model.precisionSummary()));
+        if (!headReader && model.activationDtype !== "fp32") log("BF16 head arithmetic remains FP32; Body/PLE use selected precision.");
 
         await device.queue.onSubmittedWorkDone();
 
@@ -396,6 +445,7 @@ loadBtn.onclick = async () => {
         model?.dispose();
 
         model = null;
+        reader = null;
         activeDevice?.destroy();
         activeDevice = null;
     } finally {
@@ -428,7 +478,7 @@ async function configurePrefill(inputIds) {
         });
     } else if (mode === "auto") {
         // Cache only a device/browser-specific choice; no model state is persisted.
-        const key = "gemma4-prefill-v2:" + JSON.stringify([navigator.userAgent, adapterIdentity, model.headReader?.bits ?? 0]);
+        const key = "gemma4-prefill-turbo-1.0.0:" + JSON.stringify([navigator.userAgent, adapterIdentity, model.headReader?.bits ?? 0, model.kvCacheDtype, model.attentionDtype, model.activationDtype, model.projectionDtype, model.ops.nativeIntegerDot, model.projectionStorage]);
         const persistent = Boolean(adapterIdentity && adapterIdentity.replace(/\|/g, ""));
         let selected = autoSession;
         if (persistent && !selected) {
@@ -454,6 +504,7 @@ async function configurePrefill(inputIds) {
         await applyPrefillProfile(model, mode);
     }
     log("Prefill profile:", JSON.stringify(model.prefillProfile));
+    log("Loaded precision:", JSON.stringify(model.precisionSummary()));
 }
 
 generateBtn.onclick = async () => {
@@ -487,10 +538,10 @@ generateBtn.onclick = async () => {
 
     tokenCounterEl.textContent = "0 tokens";
 
-    model.resetCache();
     let profiler = null;
 
     try {
+        model.resetCache();
         if (profileRequested && model.device.features.has("timestamp-query")) profiler = new GPUProfiler(model.device);
         const {
             rendered,
@@ -724,3 +775,5 @@ try {
 
     log("python python/prepare_step10_20_standalone.py <model-directory>");
 }
+
+// Bootstrap enables Preload only after this module has completed successfully.

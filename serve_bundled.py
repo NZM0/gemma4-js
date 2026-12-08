@@ -8,10 +8,18 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 
 class RangeHandler(SimpleHTTPRequestHandler):
+    # Development only: HTML and all imported modules must be from one build.
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def send_head(self):
         self.remaining = None
         header = self.headers.get("Range")
         if not header:
+            # Do not allow a stale module to survive a conditional 304 response.
+            if "If-Modified-Since" in self.headers:
+                del self.headers["If-Modified-Since"]
             return super().send_head()
         path = Path(self.translate_path(self.path))
         if not path.is_file():
@@ -35,7 +43,6 @@ class RangeHandler(SimpleHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Content-Length", str(self.remaining))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         file.seek(start)
         return file

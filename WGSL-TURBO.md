@@ -2,6 +2,10 @@
 
 Independent text-only Gemma 4 E2B-it inference in JavaScript and WebGPU/WGSL. No external ML runtime. The original reference remains available.
 
+## Turbo 1.0.0
+
+The UI now defaults to Auto precision (Native FP16 + INT8 KV if supported, otherwise FP32) and WideDot4. Native Tile + INT8 KV is also selectable. The original FP32 constructor defaults remain. Packed FP16 execution and low-precision QK/AV have been retired; dynamic INT8 projection remains experimental. See [runtime presets](custom-webgpu-turbo/README.md) and [release audit](custom-webgpu-turbo/docs/RELEASE-1.0.0.md). The measurements and default statements below describe historical phases, not new release GPU measurements.
+
 ## Prepare model data
 
 From the project root, with Python and NumPy installed, first build the original compact distribution if it does not already exist:
@@ -31,9 +35,9 @@ tokenizer/gemma4/
 
 ## Run
 
-Local files: `npm run serve`, then open `http://localhost:8000/custom-webgpu-turbo/`. Select local CORE/PLE and, for quantized heads, Turbo distribution. Remote mode uses the existing Hugging Face CORE and BF16 tied head; Remote Turbo mode supports INT8/INT4 from the new repository. GitHub Pages serves the UI, not the ignored model weights.
+Local files: `npm run serve`, then open `http://localhost:8000/custom-webgpu-turbo/index.html`. Select local CORE/PLE and, for quantized heads, Turbo distribution. Remote mode uses the existing Hugging Face CORE and BF16 tied head; Remote Turbo mode supports INT8/INT4 from the new repository. GitHub Pages serves the UI, not the ignored model weights.
 
-Bundled / same server: run `python3 serve_bundled.py` with the existing `~/local-https/cert.pem` and `key.pem` (or `--cert` and `--key`). Open `https://MAC_IP:8000/custom-webgpu-turbo/` on iPhone. Select Bundled and INT8, context 4096, diagnostics off. Use a trusted LAN only: this development server serves the project directory, not a hardened public endpoint. Do not put credentials in the served directory. Cordova offline file transport is not implemented.
+Bundled / same server: run `python3 serve_bundled.py` with the existing `~/local-https/cert.pem` and `key.pem` (or `--cert` and `--key`). Open `https://MAC_IP:8000/custom-webgpu-turbo/index.html` on iPhone. Select Bundled and INT8, context 4096, diagnostics off. Use a trusted LAN only: this development server serves the project directory, not a hardened public endpoint. Do not put credentials in the served directory. Cordova offline file transport is not implemented.
 
 ## Validation and performance
 
@@ -43,9 +47,9 @@ Phase 3E Mac report: 51 PASS, 4 MEASURED, zero failures. BF16 reference vs Turbo
 
 Raw reports: `validation/phase3e-mac.json`, `validation/phase4-iphone.txt` (LAN address redacted).
 
-Run combined browser validation via `custom-webgpu-turbo/phase3e-test.html` with local original CORE, PLE and Turbo distribution. GPU tests require a supported browser. CPU checks: `python tools/test_turbo_distribution.py`, `python test_bundled.py`, `node test_range.mjs`, and `node custom-webgpu-turbo/phase3b-test.mjs` (also phase3c, phase3d, phase3d-profile, phase3d-vector).
+Run combined browser validation via `custom-webgpu-turbo/tests/phase3e-test.html` with local original CORE, PLE and Turbo distribution. GPU tests require a supported browser. CPU checks: `python tools/test_turbo_distribution.py`, `python test_bundled.py`, `node test_range.mjs`, and `node custom-webgpu-turbo/tests/phase3b-test.mjs` (also phase3c, phase3d, phase3d-profile, phase3d-vector).
 
-Implementation details and profiling notes are retained in `custom-webgpu-turbo/PHASE*.md`. Model weights are excluded from Git. Review upstream model terms before distributing derived weights.
+Implementation details and profiling notes are retained in `custom-webgpu-turbo/docs/PHASE*.md`. Model weights are excluded from Git. Review upstream model terms before distributing derived weights.
 
 ## Remote Turbo distribution
 
@@ -67,7 +71,7 @@ Wide is recommended for the tested Mac M4 configuration; WideDot4 is recommended
 Programmatic use (while the model is idle, after awaiting outstanding GPU work):
 
 ```js
-import { applyPrefillProfile } from "./prefill-profile.js?v=turbo-prefill-v2";
+import { applyPrefillProfile } from "./prefill-profile.js";
 
 await applyPrefillProfile(model, "wideDot4");
 // Or: await applyPrefillProfile(model, "wide", { fusion: false, block: 32, fence: 5 });
@@ -79,11 +83,11 @@ The GPU profiler keeps its historical `spanMs` and `totalMs` fields but also rep
 
 ### Integration gate
 
-Use `custom-webgpu-turbo/prefill-release-test.html` on Mac and iPhone. Model source can be Bundled (default, including HTTP Range transfer) or local file selection. Select INT8 and Wide for the Mac candidate; INT8 and WideDot4 for iPhone. Both profiles in the comparison use 32-token blocks and fence 5, including Legacy for a fair kernel comparison. One model load; the synthetic public fixture is 483 tokens extended to 640. Tests include legacy/optimized logits, compact argmax, 512/639 boundaries, shared KV, eight greedy continuation steps, deterministic reset/replay, one grouping toggle, separated GPU timestamp ranges, and tracked buffer disposal. Optional Auto exercises the tuning function on the GPU (extra short trials). Save the report, including on failure; checkpoints are also saved to browser storage where available.
+Use `custom-webgpu-turbo/tests/prefill-release-test.html` on Mac and iPhone. Model source can be Bundled (default, including HTTP Range transfer) or local file selection. Select INT8 and Wide for the Mac candidate; INT8 and WideDot4 for iPhone. Both profiles in the comparison use 32-token blocks and fence 5, including Legacy for a fair kernel comparison. One model load; the synthetic public fixture is 483 tokens extended to 640. Tests include legacy/optimized logits, compact argmax, 512/639 boundaries, shared KV, eight greedy continuation steps, deterministic reset/replay, one grouping toggle, separated GPU timestamp ranges, and tracked buffer disposal. Optional Auto exercises the tuning function on the GPU (extra short trials). Save the report, including on failure; checkpoints are also saved to browser storage where available.
 
 A complete run should report `completed: true`, `passed: true`, no FAIL/ERROR and zero live tracked buffers after dispose. This is a targeted regression suite against Legacy; existing independent Reference comparison results are not rerun by this page. INT4/BF16 can be selected if their distributions are available. The primary INT8 Mac/iPhone gate does not establish new INT4/BF16 parity or long-session thermal stability. The benchmark measures each long condition once, in fixed order, with CPU timing enabled and GPU timestamps disabled during the long trial. Reset preserves grown global cache allocations. The optimized profile may therefore start with larger allocated global KV than Legacy. The short timestamp trial is separate. Compare wall time and non-input timing, but do not extrapolate Safari network timings to Cordova without measurement.
 
-CPU/mocked regression tests: `node custom-webgpu-turbo/prefill-profile-test.mjs` plus existing Phase 3B, 3C, 3D, 3D-vector and 3D-profile scripts. The three INT8 browser integration runs below passed; Cordova regression and other precision configurations remain separate verification tasks. Legacy remains the default.
+CPU/mocked regression tests: `node custom-webgpu-turbo/tests/prefill-profile-test.mjs` plus existing Phase 3B, 3C, 3D, 3D-vector and 3D-profile scripts. The three INT8 browser integration runs below passed; Cordova regression and other precision configurations remain separate verification tasks. Legacy remains the default.
 
 
 ### December 2026 integration results
@@ -132,4 +136,4 @@ profiles, not arbitrary tile parameters.
 
 ## Inference state reuse (Phase C Final)
 
-See [state API](custom-webgpu-turbo/INFERENCE-STATE-PHASE-B.md) and [ordinary inference regression](custom-webgpu-turbo/INFERENCE-STATE-C-FINAL.md). The three state validation reports are included under `validation/inference-state-*.json`. The three ordinary-inference regression reports also passed. The manual iPhone Legacy chat smoke test confirmed generation, user Stop, regeneration and stop-token termination. Existing chat behavior and default profile are unchanged. See the regression document for measured times and remaining limitations.
+See [state API](custom-webgpu-turbo/docs/INFERENCE-STATE-PHASE-B.md) and [ordinary inference regression](custom-webgpu-turbo/docs/INFERENCE-STATE-C-FINAL.md). The three state validation reports are included under `validation/inference-state-*.json`. The three ordinary-inference regression reports also passed. The manual iPhone Legacy chat smoke test confirmed generation, user Stop, regeneration and stop-token termination. Existing chat behavior and default profile are unchanged. See the regression document for measured times and remaining limitations.

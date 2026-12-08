@@ -56,8 +56,8 @@ The fifth path is `custom-webgpu-turbo/`: the independent optimized WGSL runtime
 
 The base WebGPU precision presets share a single model implementation, reader,
 tokenizer and WGSL source generator in `custom-webgpu/`. Turbo and the three
-TensorFlow.js paths remain independent; Turbo has not yet inherited the native
-FP16 changes described below.
+TensorFlow.js paths remain independent. Turbo 1.0.0 now also supports native
+FP16 and INT8 KV, with optimized presets and a separate experimental INT8 projection.
 
 ## Recommended runtime
 
@@ -97,8 +97,8 @@ of the release; use `custom-webgpu/` for all base precision presets.
 ## WGSL Turbo: optimized prefill
 
 The existing Turbo engine now supports opt-in prefill profiles without changing
-model weights, tokenizer, or the decode implementation. Legacy Turbo remains
-the default. In `custom-webgpu-turbo/`, select **Prefill profile** under Runtime.
+model weights or tokenizer. Wide + Dot4 is the Turbo 1.0.0 UI default;
+Legacy remains selectable. In `custom-webgpu-turbo/`, select **Prefill profile** under Runtime.
 
 | Profile | Suggested use |
 | --- | --- |
@@ -142,8 +142,8 @@ raw reports, benchmark methodology and validation instructions.
 The Turbo engine now exposes opt-in independent inference states, GPU-resident
 snapshots, safe rewind and exact-token prefix reuse. The chat UI still uses
 the ordinary single-state reset/greedy path. No model or WGSL kernel changes.
-See [API and state semantics](custom-webgpu-turbo/INFERENCE-STATE-PHASE-B.md)
-and [Phase C Final regression gate](custom-webgpu-turbo/INFERENCE-STATE-C-FINAL.md).
+See [API and state semantics](custom-webgpu-turbo/docs/INFERENCE-STATE-PHASE-B.md)
+and [Phase C Final regression gate](custom-webgpu-turbo/docs/INFERENCE-STATE-C-FINAL.md).
 The three INT8 state validation reports passed (357 PASS in total). Three ordinary-inference regression reports also passed (33 PASS in total), with exact same-profile sampled logits and compact token IDs. With 320 of 483 tokens reused, including clone/switch, measured latency speedups were 2.724x (Mac Wide), 2.811x (iPhone Wide), and 2.944x (iPhone WideDot4). A complete prompt hit on iPhone Wide measured 344.11x (68.822 s to 0.200 s, one token recomputed); this includes HTTP input reads, excludes initial cache construction, and is not generation throughput. Normal chat remains opt-in-free: Generate resets the default state and does not use prefix reuse. See the regression report for limitations and raw data.
 
 ## Compact WebGPU distribution

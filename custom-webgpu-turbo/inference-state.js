@@ -17,7 +17,7 @@ export function commonPrefixLength(a, b) {
 }
 
 export function cacheBytes(caches) {
-    return caches.reduce((sum, cache) => sum + (cache ? cache.capacity * cache.headDim * 8 : 0), 0);
+    return caches.reduce((sum, cache) => sum + (cache ? cache.capacity * (cache.rowBytes ?? cache.headDim * 4) * 2 : 0), 0);
 }
 
 function newRecord(caches = []) {
@@ -107,7 +107,7 @@ export class InferenceStates {
         for (const cache of this.active.caches) {
             if (cache && !cache.sliding && end > cache.capacity) {
                 // Conservative peak: count new allocations before retiring old buffers.
-                extra += Math.min(cache.maxSeq, Math.max(cache.capacity * 2, end)) * cache.headDim * 8;
+                extra += Math.min(cache.maxSeq, Math.max(cache.capacity * 2, end)) * (cache.rowBytes ?? cache.headDim * 4) * 2;
             }
         }
         this.ensureBudget(extra);
@@ -151,7 +151,7 @@ export class InferenceStates {
     async create() {
         const model = this.model;
         const template = this.get(this.states, this.defaultHandle).caches;
-        const extra = template.reduce((sum, c) => sum + (c ? c.initialCapacity * c.headDim * 8 : 0), 0);
+        const extra = template.reduce((sum, c) => sum + (c ? c.initialCapacity * (c.rowBytes ?? c.headDim * 4) * 2 : 0), 0);
         this.ensureBudget(extra);
         const caches = [];
         await this.checkedAllocation(() => {
@@ -255,8 +255,8 @@ export class InferenceStates {
             tokenIds: record.tokens.slice(),
             signature: record.signature,
             allocatedBytes: cacheBytes(record.caches),
-            retainedBytes: record.caches.reduce((sum, cache) => sum + (cache ? (cache.length - cache.oldest) * cache.headDim * 8 : 0), 0),
-            layers: record.caches.map(cache => cache ? {length: cache.length, capacity: cache.capacity, oldest: cache.oldest, sliding: cache.sliding} : null)
+            retainedBytes: record.caches.reduce((sum, cache) => sum + (cache ? (cache.length - cache.oldest) * (cache.rowBytes ?? cache.headDim * 4) * 2 : 0), 0),
+            layers: record.caches.map(cache => cache ? {length: cache.length, capacity: cache.capacity, oldest: cache.oldest, sliding: cache.sliding, dtype: cache.dtype ?? "fp32", rowBytes: cache.rowBytes ?? cache.headDim * 4} : null)
         };
     }
 
@@ -294,3 +294,5 @@ export class InferenceStates {
         }
     }
 }
+
+export const TURBO_BUILD = "turbo-1.0.0";

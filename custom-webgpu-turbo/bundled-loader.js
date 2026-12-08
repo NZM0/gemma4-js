@@ -1,5 +1,6 @@
-import { CorePlusW4PleShardReader } from "./gpu-runtime.js?v=turbo-prefill-v2";
-import { TurboHeadReader } from "./head-reader.js?v=turbo-phase3d-vector";
+import { fetchParameter, RetryableReadError } from "./parameter-io.js";
+import { CorePlusW4PleShardReader } from "./gpu-runtime.js";
+import { TurboHeadReader } from "./head-reader.js";
 
 const BLOCK = 4 * 1024 * 1024;
 let active = 0;
@@ -45,27 +46,26 @@ export class RangeFile {
     }
 
     async block(start, end) {
-        return limited(async () => {
-            const response = await fetch(this.url, {
-                headers: { Range: `bytes=${start}-${end - 1}` },
-                cache: "no-store",
-            });
+        return limited(() => fetchParameter(this.url, {
+            headers: { Range: `bytes=${start}-${end - 1}` },
+            cache: "no-store",
+        }, async response => {
             const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
             if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) !== end - 1 || Number(range[3]) < end || (this.size !== undefined && Number(range[3]) !== this.size)) {
-                await response.body?.cancel();
-                throw new Error(`Range response invalid (${response.status}): ${this.url}. Server must support HTTP 206 and expose Content-Range.`);
+                throw new Error(`Range response invalid (${response.status}). Server must support HTTP 206 and expose Content-Range.`);
             }
             const buffer = await response.arrayBuffer();
-            if (buffer.byteLength !== end - start) throw new Error(`Truncated range: ${this.url}`);
+            if (buffer.byteLength !== end - start) throw new RetryableReadError("Truncated range");
             return buffer;
-        });
+        }));
     }
 }
 
 async function manifestAt(url) {
-    const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw new Error(`Manifest HTTP ${response.status}: ${url}`);
-    return response.json();
+    return fetchParameter(url, {cache: "no-store"}, async response => {
+        if (!response.ok) throw new Error(`Manifest HTTP ${response.status}: ${url}`);
+        return response.json();
+    });
 }
 
 export async function loadBundled(bits, base = new URL("../", import.meta.url)) {
@@ -94,3 +94,5 @@ export async function loadBundled(bits, base = new URL("../", import.meta.url)) 
     const reader = await CorePlusW4PleShardReader.fromFiles(coreFile, manifestFile, shardFiles);
     return { reader, headReader };
 }
+
+export const TURBO_BUILD = "turbo-1.0.0";

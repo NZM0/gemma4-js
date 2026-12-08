@@ -1,0 +1,8 @@
+section { border-top: 1px solid #8886; padding: 1rem 0; }
+section h2 { margin: 0 0 .75rem; }
+fieldset { padding: .7rem 1rem; }
+fieldset label, label.inline { display: flex; gap: .6rem; align-items: center; margin: .6rem 0; }
+fieldset input, label.inline input { display: inline-block; margin: 0; }
+button { margin: .25rem .25rem .25rem 0; }
+pre { max-height: 55vh; overflow: auto; }
+[hidden] { display: none !important; }

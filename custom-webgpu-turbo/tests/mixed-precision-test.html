@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Gemma 4 — WGSL Turbo Mixed Precision</title>
+    <link rel="stylesheet" href="phase3e-test.css">
+    <link rel="stylesheet" href="mixed-precision-test.css">
+</head>
+<body>
+<main>
+    <a href="../index.html">Back to Turbo chat</a>
+    <h1>WGSL Turbo Mixed Precision — validation</h1>
+    <p>GPU kernels first, then one sequential model load per selected precision. FP32 is the arithmetic reference for the same existing weight distribution, not an unquantized checkpoint. Experimental modes are not yet recommended defaults.</p>
+    <section>
+        <h2>1. Kernel validation (no weights)</h2>
+        <p>KV storage, ring/growth, clone/rewind, Sliding/Full Attention, W4 decode and tiled/fused prefill, and quantized head. Compare GPU output with CPU oracles and separately report precision error against FP32.</p>
+        <button id="kernels" disabled>Run all kernel tests</button>
+    </section>
+    <section>
+        <h2>2. Model comparison</h2>
+        <label>Validation suite <select id="suite">
+            <option value="mac" selected>Final Mac — FP32 + both native INT8 KV modes</option>
+            <option value="iphone">Final iPhone — Standard vs Native Tile / INT8 KV + stress</option>
+            <option value="custom">Custom / previous mixed precision tests</option>
+        </select></label>
+        <p id="suite-description"></p>
+        <label>Source <select id="source"><option value="bundled">Bundled / same server</option><option value="remote">Remote Turbo (HTTPS)</option><option value="local">Local model files</option></select></label>
+        <label id="remote-fields" hidden>Remote model base URL <input id="remote" type="url" value="https://huggingface.co/NZM0/gemma-4-E2B-it-webgpu-turbo/resolve/main/"></label>
+        <div id="local-fields" hidden>
+            <label>Local Turbo distribution directory <input id="turbo" type="file" webkitdirectory multiple></label>
+            <label>Local PLE directory <input id="ple" type="file" webkitdirectory multiple></label>
+        </div>
+        <label>Existing head weight bits <select id="bits"><option selected>8</option><option>4</option></select></label>
+        <label>Prefill profile <select id="profile"><option value="wideDot4">WideDot4</option><option value="wide">Wide</option><option value="dot4">Dot4</option><option value="legacy">Legacy (32-token blocks, fence 5)</option></select></label>
+        <label>Integer dot <select id="integer-dot"><option value="auto">Auto / packed dot when supported</option><option value="portable">Portable integer MAC</option></select></label>
+        <fieldset id="modes"><legend>Precision modes (FP32 first when used)</legend></fieldset>
+        <label>Teacher-forced prompt length <select id="context"><option>96</option><option selected>550</option><option>768</option></select></label>
+        <label>Forced continuation tokens <input id="forced" type="number" min="1" max="32" value="24"></label>
+        <label class="inline"><input id="quality" type="checkbox" checked> Run free generation quality prompts</label>
+        <label>Max new tokens per prompt <input id="new-tokens" type="number" min="8" max="256" value="128"></label>
+        <label class="inline"><input id="stress-only" type="checkbox"> Stress only (compact; skips full-logit comparison and quality; select only desired modes)</label>
+        <label class="inline"><input id="stress" type="checkbox"> Run multi-state stress (additional GPU workload)</label>
+        <div id="stress-fields" hidden>
+            <label>Agent states <input id="agents" type="number" min="1" max="24" value="4"></label>
+            <label>Rounds <input id="rounds" type="number" min="1" max="12" value="2"></label>
+            <label>Prefix tokens per agent <input id="stress-context" type="number" min="32" max="900" value="550"></label>
+            <label>KV budget MiB (0 = unlimited) <input id="budget" type="number" min="0" max="2048" value="192"></label>
+            <small>All states use identical policy. Final iPhone: each call clones a stored prefix, processes 24 suffix tokens, performs 16 actual decode calls, then releases the clone. Only the all-in mode runs the stress test. Retained prefixes grow each round.</small>
+        </div>
+        <button id="run" disabled>Run selected suite / comparison</button>
+        <button id="stop" disabled>Stop after current operation</button>
+    </section>
+    <section>
+        <h2>Report</h2>
+        <p>Download after completion or after a failure. Partial JSON is saved locally after each case and periodically during stress; the last decode checkpoint is saved separately. Full-logit arrays are compared in memory, not persisted. Interrupted/failed runs are archived separately when a new run starts. Report downloads are disabled while running to avoid interrupting Safari. Final iPhone all-in includes a short injected HTTP retry and PLE cleanup probe before stress.</p>
+        <button id="save">Save JSON report</button>
+        <button id="restore">Load last partial report</button>
+        <button id="restore-previous">Load previous failed/interrupted report</button>
+        <pre id="log" aria-live="polite">Ready.</pre>
+    </section>
+</main>
+<script defer src="../bootstrap.js" data-entry="./tests/mixed-precision-test.js" data-output="log" data-controls="run kernels"></script>
+</body>
+</html>

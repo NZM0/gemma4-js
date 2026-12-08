@@ -1,3 +1,5 @@
+import { groupRows, settleReads } from "./parameter-io.js";
+
 // Local Blob/File adapter. No whole-model ArrayBuffer or persistent CPU cache.
 export class TurboHeadReader {
     constructor(manifest, files, bits = 8) {
@@ -20,28 +22,35 @@ export class TurboHeadReader {
     }
 
     async embeddingRows(ids) {
-        const out=new Float32Array(ids.length*this.width);
-        const scratch=new DataView(new ArrayBuffer(4));
-        const stride=this.width*this.bits/8;
-        for(let t=0;t<ids.length;t++) {
-            const id=ids[t];
-            const c=this.chunks.find(c=>id>=c.start && id<c.start+c.rows);
-            if(!c) throw new Error("Invalid token id "+id);
-            const row=id-c.start;
-            const [packed,scales]=await Promise.all([
-                this.files.get(c.packed).slice(row*stride,(row+1)*stride).arrayBuffer(),
-                this.files.get(c.scales).slice(row*96,(row+1)*96).arrayBuffer()
+        const out = new Float32Array(ids.length * this.width);
+        const scratch = new DataView(new ArrayBuffer(4));
+        const stride = this.width * this.bits / 8;
+        for (const [id, positions] of groupRows(ids)) {
+            const c = this.chunks.find(c => id >= c.start && id < c.start + c.rows);
+            if (!c) throw new Error("Invalid token id " + id);
+            const row = id - c.start;
+            const [packed, scales] = await settleReads([
+                Promise.resolve().then(() => this.files.get(c.packed).slice(row * stride, (row + 1) * stride).arrayBuffer()),
+                Promise.resolve().then(() => this.files.get(c.scales).slice(row * 96, (row + 1) * 96).arrayBuffer())
             ]);
-            const bytes=new Uint8Array(packed), dv=new DataView(scales);
-            for(let g=0;g<48;g++) {
-                scratch.setUint32(0,dv.getUint16(g*2,true)<<16,true);
-                const scale=scratch.getFloat32(0,true);
-                for(let j=0;j<32;j++) {
-                    const i=g*32+j;
-                    const q=this.bits===8 ? bytes[i] : (bytes[i>>1]>>((i&1)*4))&15;
-                    const sign=1<<(this.bits-1);
-                    out[t*this.width+i]=(q>=sign?q-2*sign:q)*scale;
+            if (packed.byteLength !== stride || scales.byteLength !== 96) {
+                throw new Error(`Truncated INT${this.bits} embedding row: token ${id}`);
+            }
+            const bytes = new Uint8Array(packed);
+            const dv = new DataView(scales);
+            const offset = positions[0] * this.width;
+            for (let g = 0; g < 48; g++) {
+                scratch.setUint32(0, dv.getUint16(g * 2, true) << 16, true);
+                const scale = scratch.getFloat32(0, true);
+                for (let j = 0; j < 32; j++) {
+                    const i = g * 32 + j;
+                    const q = this.bits === 8 ? bytes[i] : (bytes[i >> 1] >> ((i & 1) * 4)) & 15;
+                    const sign = 1 << (this.bits - 1);
+                    out[offset + i] = (q >= sign ? q - 2 * sign : q) * scale;
                 }
+            }
+            for (let j = 1; j < positions.length; j++) {
+                out.copyWithin(positions[j] * this.width, offset, offset + this.width);
             }
         }
         return out;
@@ -80,3 +89,5 @@ export class TurboHeadReader {
         }
     }
 }
+
+export const TURBO_BUILD = "turbo-1.0.0";

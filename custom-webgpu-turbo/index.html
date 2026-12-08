@@ -12,7 +12,7 @@
     >
 
     <title>
-        Gemma 4 — Custom WebGPU
+        Gemma 4 — WGSL Turbo 1.0.0
     </title>
 
     <link
@@ -25,7 +25,7 @@
 <main>
     <header>
         <div class="eyebrow">
-            GEMMA 4 / STANDALONE BROWSER RUNTIME
+            GEMMA 4 / WGSL TURBO 1.0.0
         </div>
 
         <h1>
@@ -193,10 +193,10 @@
             <label>
                 Prefill profile
                 <select id="prefill-profile">
-                    <option value="legacy" selected>Legacy Turbo (original)</option>
+                    <option value="legacy">Legacy Turbo (original; large block)</option>
                     <option value="wide">Wide (scalar accumulation)</option>
                     <option value="dot4">Dot4</option>
-                    <option value="wideDot4">Wide + Dot4</option>
+                    <option value="wideDot4" selected>Wide + Dot4 (tested)</option>
                     <option value="auto">Auto (benchmark on this device)</option>
                     <option value="custom">Custom</option>
                 </select>
@@ -213,6 +213,32 @@
                 <small>Large blocks and reduced fences can cause mobile GPU failures.</small>
             </div>
             <label><input id="pf-retune" type="checkbox"> Ignore saved Auto result once</label>
+            <label>
+                Precision preset (applied on model preload)
+                <select id="precision-preset">
+                    <option value="auto" selected>Auto — Native FP16 + INT8 KV if supported</option>
+                    <option value="native8">Native FP16 + INT8 KV (fast decode / low memory candidate)</option>
+                    <option value="nativeTile8">Native Tile + INT8 KV (iPhone stress-tested)</option>
+                    <option value="nativeTile">Native FP16 + Native Tile (fast prefill candidate)</option>
+                    <option value="native">Native FP16 (mixed / FP16 KV)</option>
+                    <option value="reference">FP32 Turbo (reference)</option>
+                    <option value="kv8">FP32 + INT8 KV (no shader-f16 required)</option>
+                    <optgroup label="Advanced / research">
+                        <option value="projection8">INT8 Projection (experimental; not Mobile QAT)</option>
+                        <option value="custom">Custom</option>
+                    </optgroup>
+                </select>
+                <small id="precision-capability">Auto falls back to FP32 on adapters without shader-f16. Head weight bits are independent; FP32 accumulation and attention in the native modes.</small>
+            </label>
+            <div id="precision-custom" hidden>
+                <label>KV storage <select id="kv-dtype"><option>fp32</option><option value="native-fp16">Native FP16</option><option>int8</option></select></label>
+                <label>Activation / projection input <select id="activation-dtype"><option>fp32</option><option value="native-fp16">Native FP16 stream</option><option value="int8">FP32 stream + INT8 projection input (experimental)</option></select></label>
+                <label>Projection operands <select id="projection-dtype"><option value="fp32">Standard (FP32 MAC)</option><option value="fp16">Native FP16 Tile (FP32 MAC)</option><option value="int8">INT8 (experimental)</option></select></label>
+                <small>QK, AV, softmax and normalization reductions use FP32 arithmetic. INT8 Projection is the dynamic W4 experiment, not the static Mobile QAT scheme.</small>
+            </div>
+            <label>Integer dot <select id="integer-dot"><option value="auto">Auto (packed dot when supported)</option><option value="portable">Portable integer MAC</option></select></label>
+
+
 
             <label><input id="diagnostic" type="checkbox"> Detailed diagnostic (slow)</label>
             <label>
@@ -238,7 +264,7 @@
         </div>
 
         <div class="actions">
-            <button id="load">
+            <button id="load" disabled>
                 Preload GPU model
             </button>
         </div>
@@ -247,7 +273,7 @@
     <section class="metrics">
         <div class="metric">
             <span>STATUS</span>
-            <strong id="status">IDLE</strong>
+            <strong id="status">INITIALIZING</strong>
         </div>
 
         <div class="metric">
@@ -342,13 +368,19 @@
             </button>
         </div>
 
-        <pre id="output">Prepare tokenizer files, choose Local or Remote, then preload the GPU model.</pre>
+        <pre id="output">WGSL Turbo 1.0.0: starting module verification…
+</pre>
     </section>
 </main>
 
 <script
-    type="module"
-    src="./main.js?v=cache-state-b1"
+    defer
+    src="./bootstrap.js"
+    data-entry="./main.js"
+    data-output="output"
+    data-controls="load"
+    data-status="status"
 ></script>
+<noscript>JavaScript is required to run WGSL Turbo.</noscript>
 </body>
 </html>

@@ -1,7 +1,13 @@
+import { fetchParameter, RetryableReadError, groupRows, settleReads, readRowsBounded, BoundedReadCache } from "./parameter-io.js";
+import { float32ToHalfBits, halfBitsToFloat32 } from "./half.js";
+import { nativeStorageShader, nativeFusedGate, nativeMixedProjection, nativeKVWriteShader } from "./native-precision.js";
 
 // Step 10.19: GPU-resident Gemma 4 E2B-it QAT W4A16 runtime.
 // Heavy model math stays in WebGPU buffers. CPU is used only for
 // safetensors byte-range I/O, tiny embedding-row decode, and final Top-K readback.
+
+import { kvRowBytes, kvPackShader, packedAttentionShader, validateKVPrecision } from "./kv-precision.js";
+import { validateProjectionPrecision, decodeProjectionShader, tiledProjectionShader, headProjectionShader } from "./projection-precision.js";
 
 const U = GPUBufferUsage;
 
@@ -13,12 +19,63 @@ export function createBuffer(device, size, usage, label="") {
 
 export function uploadBytes(device, bytes, usage=U.STORAGE, label="") {
     const b=createBuffer(device, bytes.byteLength, usage|U.COPY_DST, label);
-    device.queue.writeBuffer(b,0,bytes.buffer,bytes.byteOffset,bytes.byteLength);
-    return b;
+    try {
+        device.queue.writeBuffer(b, 0, bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        return b;
+    } catch (error) {
+        b.destroy();
+        throw error;
+    }
 }
 
 export function uploadF32(device, data, usage=U.STORAGE, label="") {
     return uploadBytes(device,new Uint8Array(data.buffer,data.byteOffset,data.byteLength),usage,label);
+}
+
+// CPU conversion is used only for the small gathered embedding rows, not model weights.
+export function uploadF16(device, values, usage = U.STORAGE, label = "") {
+    const bits = new Uint16Array(Math.ceil(values.length / 2) * 2);
+
+    for (let i = 0; i < values.length; i++) {
+        const value = values[i];
+        const half = float32ToHalfBits(value);
+
+        if ((half & 0x7c00) === 0x7c00) {
+            throw new Error(`${label}: non-finite or FP16 overflow at element ${i}: ${value}`);
+        }
+
+        bits[i] = half;
+    }
+
+    return uploadBytes(device, new Uint8Array(bits.buffer), usage, label);
+}
+
+export async function readF16(device, buffer, count) {
+    if (!Number.isSafeInteger(count) || count < 0 || align4(count * 2) > buffer.size) {
+        throw new Error("Invalid FP16 readback size");
+    }
+    if (count === 0) return new Float32Array(0);
+
+    const bytes = align4(count * 2);
+    const readback = createBuffer(device, bytes, U.COPY_DST | U.MAP_READ, "readback-f16");
+
+    try {
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(buffer, 0, readback, 0, bytes);
+        device.queue.submit([encoder.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+
+        const bits = new Uint16Array(readback.getMappedRange());
+        const out = new Float32Array(count);
+        for (let i = 0; i < count; i++) out[i] = halfBitsToFloat32(bits[i]);
+        return out;
+    } finally {
+        try {
+            if (readback.mapState === "mapped") readback.unmap();
+        } finally {
+            readback.destroy();
+        }
+    }
 }
 
 export function uploadU32(device, data, usage=U.UNIFORM, label="") {
@@ -26,15 +83,21 @@ export function uploadU32(device, data, usage=U.UNIFORM, label="") {
 }
 
 export async function readF32(device, buffer, count) {
-    const bytes=count*4;
-    const rb=createBuffer(device,bytes,U.COPY_DST|U.MAP_READ,"readback");
-    const enc=device.createCommandEncoder();
-    enc.copyBufferToBuffer(buffer,0,rb,0,bytes);
-    device.queue.submit([enc.finish()]);
-    await rb.mapAsync(GPUMapMode.READ);
-    const out=new Float32Array(rb.getMappedRange().slice(0));
-    rb.unmap(); rb.destroy();
-    return out;
+    const bytes = count * 4;
+    const rb = createBuffer(device, bytes, U.COPY_DST | U.MAP_READ, "readback-f32");
+    try {
+        const enc = device.createCommandEncoder();
+        enc.copyBufferToBuffer(buffer, 0, rb, 0, bytes);
+        device.queue.submit([enc.finish()]);
+        await rb.mapAsync(GPUMapMode.READ);
+        return new Float32Array(rb.getMappedRange().slice(0));
+    } finally {
+        try {
+            if (rb.mapState === "mapped") rb.unmap();
+        } finally {
+            rb.destroy();
+        }
+    }
 }
 
 export class SafeFileReader {
@@ -78,9 +141,11 @@ export class SafeFileReader {
         if(x.dtype!=="BF16" || x.shape.length!==2) throw new Error(`${name}: BF16 rank2 expected`);
         const width=x.shape[1], rowBytes=width*2;
         const out=new Float32Array(ids.length*width);
-        for(let j=0;j<ids.length;j++) {
-            const buf=await this.rangeInTensor(name,ids[j]*rowBytes,rowBytes);
-            out.set(bf16ToF32(buf),j*width);
+        for (const [id, positions] of groupRows(ids)) {
+            const buf = await this.rangeInTensor(name, id * rowBytes, rowBytes);
+            if (buf.byteLength !== rowBytes) throw new Error(`Truncated BF16 row: ${name}, token ${id}`);
+            const row = bf16ToF32(buf);
+            for (const position of positions) out.set(row, position * width);
         }
         return out;
     }
@@ -112,7 +177,7 @@ export class CorePlusOriginalPleReader {
     }
 
     static async fromFiles(coreFile, originalFile) {
-        const [coreReader, originalReader] = await Promise.all([new SafeFileReader(coreFile).init(), new SafeFileReader(originalFile).init()]);
+        const [coreReader, originalReader] = await settleReads([new SafeFileReader(coreFile).init(), new SafeFileReader(originalFile).init()]);
         const pleName = "model.language_model.embed_tokens_per_layer.weight";
 
         if (!originalReader.header[pleName]) {
@@ -211,11 +276,13 @@ export class W4PleValidationBundle {
         return new W4PleValidationBundle(manifest, packedFile, scalesFile);
     }
 
-    _pipeline(device) {
-        let pipeline = this.pipelineByDevice.get(device);
+    _pipeline(device, nativeHalf = false) {
+        let variants = this.pipelineByDevice.get(device);
+        if (!variants) { variants = new Map(); this.pipelineByDevice.set(device, variants); }
+        let pipeline = variants.get(nativeHalf);
         if (pipeline) return pipeline;
 
-        const module = device.createShaderModule({code: /* wgsl */`
+        const code = /* wgsl */`
 struct P {
   rows:u32,
   width:u32,
@@ -253,135 +320,108 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>) {
   let group=row*p.groups_per_row+col/p.group_size;
   out[i]=f32(signed4(nib))*scale_at(group);
 }
-`});
+`;
+        const module = device.createShaderModule({code: nativeHalf ? nativeStorageShader(code, [], ["out"]) : code});
         pipeline = device.createComputePipeline({
             layout:"auto",
             compute:{module,entryPoint:"main"},
         });
-        this.pipelineByDevice.set(device,pipeline);
+        variants.set(nativeHalf,pipeline);
         return pipeline;
     }
 
-    _dequantRowsToGpu(device, rowCount, packedBytes, scaleBytes) {
-        const packedGpu = uploadBytes(device, packedBytes, U.STORAGE, "ple-shard-w4-packed");
-        const scalesGpu = uploadBytes(device, scaleBytes, U.STORAGE, "ple-shard-w4-scales");
+    _dequantRowsToGpu(device, rowCount, packedBytes, scaleBytes, nativeHalf = false) {
+        let packedGpu, scalesGpu, out, params;
+        let transferred = false;
+        try {
+            packedGpu = uploadBytes(device, packedBytes, U.STORAGE, "ple-shard-w4-packed");
+            scalesGpu = uploadBytes(device, scaleBytes, U.STORAGE, "ple-shard-w4-scales");
 
-        const out = createBuffer(
-            device,
-            rowCount * this.width * 4,
-            U.STORAGE | U.COPY_SRC,
-            "token-ple-w4-dequant"
-        );
+            out = createBuffer(
+                device,
+                rowCount * this.width * (nativeHalf ? 2 : 4),
+                U.STORAGE | U.COPY_SRC,
+                "token-ple-w4-dequant"
+            );
 
-        const params = uploadU32(
-            device,
-            new Uint32Array([rowCount, this.width, this.groupSize, this.width / this.groupSize]),
-            U.UNIFORM,
-            "ple-shard-w4-params"
-        );
+            params = uploadU32(
+                device,
+                new Uint32Array([rowCount, this.width, this.groupSize, this.width / this.groupSize]),
+                U.UNIFORM,
+                "ple-shard-w4-params"
+            );
 
-        const pipeline = this._pipeline(device);
+            const pipeline = this._pipeline(device, nativeHalf);
 
-        const bg = device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
-            entries: [
-                {
-                    binding: 0,
-                    resource: {
-                        buffer: packedGpu,
+            const bg = device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries: [
+                    {
+                        binding: 0,
+                        resource: {
+                            buffer: packedGpu,
+                        },
                     },
-                },
-                {
-                    binding: 1,
-                    resource: {
-                        buffer: scalesGpu,
+                    {
+                        binding: 1,
+                        resource: {
+                            buffer: scalesGpu,
+                        },
                     },
-                },
-                {
-                    binding: 2,
-                    resource: {
-                        buffer: out,
+                    {
+                        binding: 2,
+                        resource: {
+                            buffer: out,
+                        },
                     },
-                },
-                {
-                    binding: 3,
-                    resource: {
-                        buffer: params,
+                    {
+                        binding: 3,
+                        resource: {
+                            buffer: params,
+                        },
                     },
-                },
-            ],
-        });
+                ],
+            });
 
-        const enc = profileEncoder(device, "PLE row dequant");
-        dispatchGrid(enc, pipeline, bg, Math.ceil(rowCount * this.width / 256), 1, "ple-row-dequant");
-        submitProfileEncoder(device, enc);
+            const enc = profileEncoder(device, "PLE row dequant");
+            dispatchGrid(enc, pipeline, bg, Math.ceil(rowCount * this.width / 256), 1, "ple-row-dequant");
+            submitProfileEncoder(device, enc);
 
-        // Submission order guarantees the following Gemma dispatches see the
-        // dequantized buffer before these temporary upload buffers disappear.
-        packedGpu.destroy();
-        scalesGpu.destroy();
-        params.destroy();
-
-        return out;
+            transferred = true;
+            return out;
+        } finally {
+            packedGpu?.destroy();
+            scalesGpu?.destroy();
+            params?.destroy();
+            if (!transferred) out?.destroy();
+        }
     }
 
 
-    async rowsToGpu(device, ids) {
-        const indices = ids.map(id => {
-            const x = this.rowIndex.get(Number(id));
-            if (x == null) {
-                throw new Error(
-                    `PLE W4 validation bundle does not contain token ${id}. ` + `The generated trajectory diverged from the reference, or the bundle needs another row.`
-                );
-            }
-            return x;
+    async rowsToGpu(device, ids, nativeHalf = false) {
+        const requests = Array.from(groupRows(ids), ([id, positions]) => {
+            const index = this.rowIndex.get(id);
+            if (index == null) throw new Error(`PLE W4 validation bundle does not contain token ${id}.`);
+            return {index, positions};
         });
-
-        // v0.1 deliberately gathers only requested rows from the small local
-        // validation bundle. Final distribution will replace this with shards.
-        const packedBytes = new Uint8Array(ids.length*this.packedRowBytes);
-        const scaleBytes = new Uint8Array(ids.length*this.scaleRowBytes);
-
-        await Promise.all(indices.map(async (srcIndex,j) => {
-            const ps=srcIndex*this.packedRowBytes;
-            const ss=srcIndex*this.scaleRowBytes;
-            const [pbuf,sbuf]=await Promise.all([
-                this.packedFile.slice(ps,ps+this.packedRowBytes).arrayBuffer(),
-                this.scalesFile.slice(ss,ss+this.scaleRowBytes).arrayBuffer(),
+        const packedBytes = new Uint8Array(ids.length * this.packedRowBytes);
+        const scaleBytes = new Uint8Array(ids.length * this.scaleRowBytes);
+        await readRowsBounded(requests, async ({index, positions}) => {
+            const ps = index * this.packedRowBytes;
+            const ss = index * this.scaleRowBytes;
+            const [pbuf, sbuf] = await settleReads([
+                Promise.resolve().then(() => this.packedFile.slice(ps, ps + this.packedRowBytes).arrayBuffer()),
+                Promise.resolve().then(() => this.scalesFile.slice(ss, ss + this.scaleRowBytes).arrayBuffer())
             ]);
-            packedBytes.set(new Uint8Array(pbuf),j*this.packedRowBytes);
-            scaleBytes.set(new Uint8Array(sbuf),j*this.scaleRowBytes);
-        }));
-
-        const packedGpu=uploadBytes(device,packedBytes,U.STORAGE,"ple-w4-packed");
-        const scalesGpu=uploadBytes(device,scaleBytes,U.STORAGE,"ple-w4-scales");
-        const out=createBuffer(device, ids.length*this.width*4, U.STORAGE|U.COPY_SRC, "token-ple-w4-dequant");
-        const params=uploadU32(
-            device,
-            new Uint32Array([ids.length, this.width, this.groupSize, this.width/this.groupSize]),
-            U.UNIFORM,
-            "ple-w4-params"
-        );
-
-        const pipeline=this._pipeline(device);
-        const bg=device.createBindGroup({
-            layout:pipeline.getBindGroupLayout(0),
-            entries:[
-                {binding:0,resource:{buffer:packedGpu}},
-                {binding:1,resource:{buffer:scalesGpu}},
-                {binding:2,resource:{buffer:out}},
-                {binding:3,resource:{buffer:params}},
-            ],
+            if (pbuf.byteLength !== this.packedRowBytes || sbuf.byteLength !== this.scaleRowBytes) {
+                throw new Error("Truncated PLE parameter row");
+            }
+            for (const position of positions) {
+                packedBytes.set(new Uint8Array(pbuf), position * this.packedRowBytes);
+                scaleBytes.set(new Uint8Array(sbuf), position * this.scaleRowBytes);
+            }
         });
-        const enc=profileEncoder(device, "PLE row dequant");
-        dispatchGrid(enc, pipeline, bg, Math.ceil(ids.length*this.width/256), 1, "ple-row-dequant");
-        submitProfileEncoder(device, enc);
-
-        // queue order guarantees later model dispatches see the completed data.
-        packedGpu.destroy();
-        scalesGpu.destroy();
-        params.destroy();
-        return out;
+        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes, nativeHalf);
     }
 }
 
@@ -471,46 +511,27 @@ export class W4PleShardBundle extends W4PleValidationBundle {
         };
     }
 
-    async rowsToGpu(device, ids) {
+    async rowsToGpu(device, ids, nativeHalf = false) {
         const packedBytes = new Uint8Array(ids.length * this.packedRowBytes);
         const scaleBytes = new Uint8Array(ids.length * this.scaleRowBytes);
-
-        // Group requests by shard so a prefill touching the same shard does
-        // not needlessly create independent lookup bookkeeping.
-        const requests = ids.map((id, outputRow) => ({
-            id: Number(id),
-            outputRow,
-                ...this._location(id),
-        })
-        );
-
-        await Promise.all(
-            requests.map(async ({
-                outputRow,
-                shard,
-                localRow,
-            }) => {
-                const file = this.fileByName.get(shard.file);
-                const packedStart = Number(shard.packed_offset) + localRow * this.packedRowBytes;
-                const scaleStart = Number(shard.scales_offset) + localRow * this.scaleRowBytes;
-
-                const [pbuf, sbuf] = await Promise.all([
-                    file
-                        .slice(packedStart, packedStart + this.packedRowBytes)
-                        .arrayBuffer(),
-
-                    file
-                        .slice(scaleStart, scaleStart + this.scaleRowBytes)
-                        .arrayBuffer(),
-                ]);
-
-                packedBytes.set(new Uint8Array(pbuf), outputRow * this.packedRowBytes);
-
-                scaleBytes.set(new Uint8Array(sbuf), outputRow * this.scaleRowBytes);
-            })
-        );
-
-        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes);
+        const requests = Array.from(groupRows(ids), ([id, positions]) => ({positions, ...this._location(id)}));
+        await readRowsBounded(requests, async ({positions, shard, localRow}) => {
+            const file = this.fileByName.get(shard.file);
+            const packedStart = Number(shard.packed_offset) + localRow * this.packedRowBytes;
+            const scaleStart = Number(shard.scales_offset) + localRow * this.scaleRowBytes;
+            const [pbuf, sbuf] = await settleReads([
+                Promise.resolve().then(() => file.slice(packedStart, packedStart + this.packedRowBytes).arrayBuffer()),
+                Promise.resolve().then(() => file.slice(scaleStart, scaleStart + this.scaleRowBytes).arrayBuffer())
+            ]);
+            if (pbuf.byteLength !== this.packedRowBytes || sbuf.byteLength !== this.scaleRowBytes) {
+                throw new Error("Truncated PLE parameter row");
+            }
+            for (const position of positions) {
+                packedBytes.set(new Uint8Array(pbuf), position * this.packedRowBytes);
+                scaleBytes.set(new Uint8Array(sbuf), position * this.scaleRowBytes);
+            }
+        });
+        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes, nativeHalf);
     }
 
 }
@@ -518,202 +539,122 @@ export class W4PleShardBundle extends W4PleValidationBundle {
 
 const DEFAULT_REMOTE_CHUNK_BYTES = 32 * 1024 * 1024;
 
+class RemoteFileCache {
+    constructor(cacheName, maxMemoryBytes) {
+        this.cacheName = cacheName;
+        this.memory = new BoundedReadCache(maxMemoryBytes);
+        this.warned = false;
+    }
+
+    warn(error) {
+        if (!this.warned) {
+            this.warned = true;
+            console.warn("Optional model disk cache unavailable:", error);
+        }
+    }
+
+    read(key, load) {
+        return this.memory.read(key, async () => {
+            let cache = null;
+            if (typeof caches !== "undefined") {
+                try {
+                    cache = await caches.open(this.cacheName);
+                    const hit = await cache.match(key);
+                    if (hit) return await hit.arrayBuffer();
+                } catch (error) {
+                    this.warn(error);
+                }
+            }
+            const buffer = await load();
+            if (cache) {
+                try {
+                    await cache.put(key, new Response(buffer));
+                } catch (error) {
+                    this.warn(error);
+                }
+            }
+            return buffer;
+        });
+    }
+}
+
 class RemoteRangeBlob {
-    constructor(
-        url,
-        {
-            chunkBytes = DEFAULT_REMOTE_CHUNK_BYTES,
-            cacheName = "gemma4-model-cache-v1",
-        } = {}
-    ) {
+    constructor(url, {
+        chunkBytes = DEFAULT_REMOTE_CHUNK_BYTES,
+        cacheName = "gemma4-model-cache-v1",
+        maxMemoryBytes = 64 * 1024 * 1024
+    } = {}) {
         this.url = url;
         this.chunkBytes = chunkBytes;
-        this.cacheName = cacheName;
-        this.memory = new Map();
+        this.cache = new RemoteFileCache(cacheName, maxMemoryBytes);
     }
 
     slice(start, end) {
-        return {
-            arrayBuffer: () => this.readRange(start, end - start),
-        };
-    }
-
-    async _cache() {
-        if (typeof caches === "undefined") {
-            return null;
-        }
-
-        return caches.open(this.cacheName);
+        return {arrayBuffer: () => this.readRange(start, end - start)};
     }
 
     _key(index) {
         const encoded = encodeURIComponent(this.url);
-
-        return new URL(
-            `./__gemma4_cache__/range?src=${encoded}&chunk=${index}`,
-            location.href
-        ).href;
+        return new URL(`./__gemma4_cache__/range?src=${encoded}&chunk=${index}`, location.href).href;
     }
 
-    async _chunk(index) {
-        if (this.memory.has(index)) {
-            return this.memory.get(index);
-        }
-
-        const cache = await this._cache();
-        const key = this._key(index);
-
-        if (cache) {
-            const hit = await cache.match(key);
-
-            if (hit) {
-                const buffer = await hit.arrayBuffer();
-
-                this.memory.set(index, buffer);
-
-                return buffer;
-            }
-        }
-
+    _chunk(index) {
         const start = index * this.chunkBytes;
         const end = start + this.chunkBytes - 1;
-
-        const response = await fetch(
-            this.url,
-            {
-                headers: {
-                    Range: `bytes=${start}-${end}`,
-                },
-                cache: "no-store",
+        return this.cache.read(this._key(index), () => fetchParameter(this.url, {
+            headers: {Range: `bytes=${start}-${end}`},
+            cache: "no-store"
+        }, async response => {
+            const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
+            if (response.status !== 206 || (range && (Number(range[1]) !== start || Number(range[2]) !== Math.min(end, Number(range[3]) - 1)))) {
+                throw new Error(`Remote CORE invalid range response (${response.status})`);
             }
-        );
-
-        if (response.status !== 206) {
-            throw new Error(
-                `Remote CORE server did not honor HTTP Range ` + `(status ${response.status}). Expected 206 Partial Content: ${this.url}`
-            );
-        }
-
-        const buffer = await response.arrayBuffer();
-
-        this.memory.set(index, buffer);
-
-        if (cache) {
-            await cache.put(key, new Response(buffer.slice(0)));
-        }
-
-        return buffer;
+            const data = await response.arrayBuffer();
+            if (!data.byteLength || data.byteLength > this.chunkBytes || (range && data.byteLength !== Number(range[2]) - start + 1)) {
+                throw new RetryableReadError("Truncated remote CORE range");
+            }
+            return data;
+        }));
     }
 
     async readRange(start, length) {
-        if (length === 0) {
-            return new ArrayBuffer(0);
-        }
-
+        if (length === 0) return new ArrayBuffer(0);
         const first = Math.floor(start / this.chunkBytes);
         const last = Math.floor((start + length - 1) / this.chunkBytes);
-
-        const chunks = await Promise.all(
-            Array.from(
-                {
-                    length: last - first + 1,
-                },
-                (_, i) => this._chunk(first + i)
-            )
-        );
-
         const out = new Uint8Array(length);
-
         let written = 0;
-
-        for (let index = first; index <= last; ++index) {
-            const chunk = new Uint8Array(chunks[index - first]);
+        // Copy and release one chunk at a time, rather than holding all of them
+        // in a Promise.all array for a large tensor read.
+        for (let index = first; index <= last; index++) {
+            const chunk = new Uint8Array(await this._chunk(index));
             const chunkStart = index * this.chunkBytes;
             const sourceStart = Math.max(start - chunkStart, 0);
             const sourceEnd = Math.min(start + length - chunkStart, chunk.byteLength);
             const part = chunk.subarray(sourceStart, sourceEnd);
-
             out.set(part, written);
-
             written += part.byteLength;
         }
-
-        if (written !== length) {
-            throw new Error(
-                `Remote range length mismatch: ${written} != ${length}`
-            );
-        }
-
+        if (written !== length) throw new Error(`Remote range length mismatch: ${written} != ${length}`);
         return out.buffer;
     }
 }
 
 class RemoteShardStore {
-    constructor(
-        baseUrl,
-        {
-            cacheName = "gemma4-model-cache-v1",
-        } = {}
-    ) {
+    constructor(baseUrl, {cacheName = "gemma4-model-cache-v1", maxMemoryBytes = 64 * 1024 * 1024} = {}) {
         this.baseUrl = baseUrl.replace(/\/+$/, "");
-        this.cacheName = cacheName;
-        this.memory = new Map();
-    }
-
-    async _cache() {
-        if (typeof caches === "undefined") {
-            return null;
-        }
-
-        return caches.open(this.cacheName);
+        this.cache = new RemoteFileCache(cacheName, maxMemoryBytes);
     }
 
     url(name) {
         return `${this.baseUrl}/${name}`;
     }
 
-    async fileBuffer(name) {
-        if (this.memory.has(name)) {
-            return this.memory.get(name);
-        }
-
+    fileBuffer(name) {
         const url = this.url(name);
-        const cache = await this._cache();
-
-        if (cache) {
-            const hit = await cache.match(url);
-
-            if (hit) {
-                const buffer = await hit.arrayBuffer();
-
-                this.memory.set(name, buffer);
-
-                return buffer;
-            }
-        }
-
-        const response = await fetch(
-            url,
-            {
-                cache: "no-store",
-            }
-        );
-
-        if (!response.ok) {
-            throw new Error(
-                `Remote PLE shard fetch failed ${response.status}: ${url}`
-            );
-        }
-
-        const buffer = await response.arrayBuffer();
-
-        this.memory.set(name, buffer);
-
-        if (cache) {
-            await cache.put(url, new Response(buffer.slice(0)));
-        }
-
-        return buffer;
+        return this.cache.read(url, () => fetchParameter(url, {cache: "no-store"}, async response => {
+            if (!response.ok) throw new Error(`Remote PLE shard fetch failed ${response.status}`);
+            return response.arrayBuffer();
+        }));
     }
 }
 
@@ -739,20 +680,10 @@ export class RemoteW4PleShardBundle extends W4PleValidationBundle {
     }
 
     static async fromUrl(manifestUrl) {
-        const response = await fetch(
-            manifestUrl,
-            {
-                cache: "no-store",
-            }
-        );
-
-        if (!response.ok) {
-            throw new Error(
-                `Remote PLE manifest fetch failed ${response.status}: ${manifestUrl}`
-            );
-        }
-
-        const manifest = await response.json();
+        const manifest = await fetchParameter(manifestUrl, {cache: "no-store"}, async response => {
+            if (!response.ok) throw new Error(`Remote PLE manifest fetch failed ${response.status}`);
+            return response.json();
+        });
 
         if (manifest.format !== "gemma4-ple-w4-sharded-v1" || manifest.complete !== true) {
             throw new Error(
@@ -782,34 +713,29 @@ export class RemoteW4PleShardBundle extends W4PleValidationBundle {
         };
     }
 
-    async rowsToGpu(device, ids) {
+    async rowsToGpu(device, ids, nativeHalf = false) {
         const packedBytes = new Uint8Array(ids.length * this.packedRowBytes);
         const scaleBytes = new Uint8Array(ids.length * this.scaleRowBytes);
-
-        await Promise.all(
-            ids.map(async (id, outputRow) => {
-                const {
-                    shard,
-                    localRow,
-                } = this._location(id);
-
-                const buffer = await this.store.fileBuffer(shard.file);
+        const shards = new Map();
+        for (const [id, positions] of groupRows(ids)) {
+            const {shard, localRow} = this._location(id);
+            if (!shards.has(shard.file)) shards.set(shard.file, []);
+            shards.get(shard.file).push({shard, localRow, positions});
+        }
+        await readRowsBounded(Array.from(shards), async ([name, requests]) => {
+            const buffer = await this.store.fileBuffer(name);
+            for (const {shard, localRow, positions} of requests) {
                 const packedStart = Number(shard.packed_offset) + localRow * this.packedRowBytes;
                 const scaleStart = Number(shard.scales_offset) + localRow * this.scaleRowBytes;
-
-                packedBytes.set(
-                    new Uint8Array(buffer, packedStart, this.packedRowBytes),
-                    outputRow * this.packedRowBytes
-                );
-
-                scaleBytes.set(
-                    new Uint8Array(buffer, scaleStart, this.scaleRowBytes),
-                    outputRow * this.scaleRowBytes
-                );
-            })
-        );
-
-        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes);
+                const packed = new Uint8Array(buffer, packedStart, this.packedRowBytes);
+                const scales = new Uint8Array(buffer, scaleStart, this.scaleRowBytes);
+                for (const position of positions) {
+                    packedBytes.set(packed, position * this.packedRowBytes);
+                    scaleBytes.set(scales, position * this.scaleRowBytes);
+                }
+            }
+        }, 2);
+        return this._dequantRowsToGpu(device, ids.length, packedBytes, scaleBytes, nativeHalf);
     }
 }
 
@@ -836,7 +762,7 @@ export class CorePlusRemoteW4PleReader {
         const coreUrl = `${root}/core.safetensors`;
         const manifestUrl = `${root}/ple-w4/manifest.json`;
 
-        const [coreReader, pleBundle] = await Promise.all([
+        const [coreReader, pleBundle] = await settleReads([
             new SafeFileReader(new RemoteRangeBlob(coreUrl)).init(),
 
             RemoteW4PleShardBundle.fromUrl(manifestUrl),
@@ -889,8 +815,8 @@ export class CorePlusRemoteW4PleReader {
         return this.coreReader.bf16Rows(name, ids);
     }
 
-    pleRowsToGpu(device, ids) {
-        return this.pleBundle.rowsToGpu(device, ids);
+    pleRowsToGpu(device, ids, nativeHalf = false) {
+        return this.pleBundle.rowsToGpu(device, ids, nativeHalf);
     }
 
     sourceFor(name) {
@@ -920,7 +846,7 @@ export class CorePlusW4PleShardReader {
     }
 
     static async fromFiles(coreFile, manifestFile, shardFiles) {
-        const [coreReader, pleBundle] = await Promise.all([
+        const [coreReader, pleBundle] = await settleReads([
             new SafeFileReader(coreFile).init(),
 
             W4PleShardBundle.fromFiles(manifestFile, shardFiles),
@@ -977,8 +903,8 @@ export class CorePlusW4PleShardReader {
         return this.coreReader.bf16Rows(name, ids);
     }
 
-    pleRowsToGpu(device, ids) {
-        return this.pleBundle.rowsToGpu(device, ids);
+    pleRowsToGpu(device, ids, nativeHalf = false) {
+        return this.pleBundle.rowsToGpu(device, ids, nativeHalf);
     }
 
     sourceFor(name) {
@@ -1003,7 +929,7 @@ export class CorePlusW4PleReader {
     }
 
     static async fromFiles(coreFile, manifestFile, packedFile, scalesFile) {
-        const [coreReader,pleBundle]=await Promise.all([
+        const [coreReader,pleBundle]=await settleReads([
             new SafeFileReader(coreFile).init(),
             W4PleValidationBundle.fromFiles(manifestFile,packedFile,scalesFile),
         ]);
@@ -1034,8 +960,8 @@ export class CorePlusW4PleReader {
         if(name===this.pleName) throw new Error("Use pleRowsToGpu() for quantized PLE.");
         return this.coreReader.bf16Rows(name,ids);
     }
-    pleRowsToGpu(device,ids) {
-        return this.pleBundle.rowsToGpu(device,ids);
+    pleRowsToGpu(device,ids,nativeHalf = false) {
+        return this.pleBundle.rowsToGpu(device,ids,nativeHalf);
     }
     sourceFor(name) {
         return name===this.pleName ? "PLE W4 validation bundle" : "core.safetensors";
@@ -1724,52 +1650,6 @@ fn main(@builtin(workgroup_id) g:vec3<u32>, @builtin(local_invocation_index) lan
     }
 }`;
 
-const QK_SHADER=/* wgsl */`
-struct P{qrows:u32,heads:u32,hd:u32,keylen:u32,qpos0:u32,sliding:u32,window:u32,total:u32};
-@group(0) @binding(0) var<storage,read> q:array<f32>;
-@group(0) @binding(1) var<storage,read> k:array<f32>;
-@group(0) @binding(2) var<storage,read_write> logits:array<f32>;
-@group(0) @binding(3) var<uniform> p:P;
-@compute @workgroup_size(128)
-fn main(@builtin(global_invocation_id) g:vec3<u32>){
- let i=g.x;if(i>=p.total){return;}
- let key=i%p.keylen; let t=i/p.keylen; let head=t%p.heads; let qr=t/p.heads;
- let qp=p.qpos0+qr;
- var valid=key<=qp;
- if(p.sliding!=0u){valid=valid && (key+p.window)>qp;}
- if(!valid){logits[i]=-1e30;return;}
- let qb=qr*p.heads*p.hd+head*p.hd; let kb=key*p.hd; var acc=0.0;
- for(var d=0u;d<p.hd;d=d+1u){acc=acc+q[qb+d]*k[kb+d];}
- logits[i]=acc;
-}`;
-
-const SOFTMAX_SHADER=/* wgsl */`
-struct P{rows:u32,width:u32,_0:u32,_1:u32};
-@group(0) @binding(0) var<storage,read> x:array<f32>;
-@group(0) @binding(1) var<storage,read_write> y:array<f32>;
-@group(0) @binding(2) var<uniform> p:P;
-@compute @workgroup_size(128)
-fn main(@builtin(global_invocation_id) g:vec3<u32>){
- let r=g.x;if(r>=p.rows){return;}let b=r*p.width;var mx=-3.4e38;
- for(var i=0u;i<p.width;i=i+1u){mx=max(mx,x[b+i]);}
- var ss=0.0;for(var i=0u;i<p.width;i=i+1u){ss=ss+exp(x[b+i]-mx);}
- for(var i=0u;i<p.width;i=i+1u){y[b+i]=exp(x[b+i]-mx)/ss;}
-}`;
-
-const ATTN_OUT_SHADER=/* wgsl */`
-struct P{qrows:u32,heads:u32,hd:u32,keylen:u32,total:u32,_0:u32,_1:u32,_2:u32};
-@group(0) @binding(0) var<storage,read> probs:array<f32>;
-@group(0) @binding(1) var<storage,read> v:array<f32>;
-@group(0) @binding(2) var<storage,read_write> y:array<f32>;
-@group(0) @binding(3) var<uniform> p:P;
-@compute @workgroup_size(128)
-fn main(@builtin(global_invocation_id) g:vec3<u32>){
- let i=g.x;if(i>=p.total){return;}let d=i%p.hd;let t=i/p.hd;let h=t%p.heads;let qr=t/p.heads;
- let pb=(qr*p.heads+h)*p.keylen;var acc=0.0;
- for(var k=0u;k<p.keylen;k=k+1u){acc=acc+probs[pb+k]*v[k*p.hd+d];}
- y[i]=acc;
-}`;
-
 const PLE_MIX_SHADER=/* wgsl */`
 struct P{n:u32,_0:u32,_1:u32,_2:u32,scale:f32,_3:f32,_4:f32,_5:f32};
 @group(0) @binding(0) var<storage,read> proj:array<f32>;
@@ -1963,11 +1843,15 @@ function pipeline(device, code, label) {
     });
 }
 
-export async function validateShaders(device, log = () => {}) {
-    const shaders = {head8Vector: HEAD8_VECTOR_SHADER, head4Vector: HEAD4_VECTOR_SHADER, w4Vector: W4_VECTOR_SHADER, w4PairVector: W4_PAIR_VECTOR_SHADER, w4GateVector: W4_GATE_VECTOR_SHADER, w4Pair: W4_PAIR_SHADER, w4Gate: W4_GATE_SHADER, w4: W4_SHADER, w4Tiled: W4_TILED_SHADER, argmaxFirst: ARGMAX_FIRST_SHADER, argmaxFinal: ARGMAX_FINAL_SHADER, rms: RMS_SHADER, rope: NORM_ROPE_SHADER,
+export async function validateShaders(device, log = () => {}, { kvCacheDtype = "fp32", attentionDtype = "fp32" } = {}) {
+    validateKVPrecision(kvCacheDtype, attentionDtype);
+    const shaders = {head8Vector: guardedHeadShader(HEAD8_VECTOR_SHADER), head4Vector: guardedHeadShader(HEAD4_VECTOR_SHADER), w4Vector: W4_VECTOR_SHADER, w4PairVector: W4_PAIR_VECTOR_SHADER, w4GateVector: W4_GATE_VECTOR_SHADER, w4Pair: W4_PAIR_SHADER, w4Gate: W4_GATE_SHADER, w4: W4_SHADER, w4Tiled: W4_TILED_SHADER, argmaxFirst: ARGMAX_FIRST_SHADER, argmaxFinal: ARGMAX_FINAL_SHADER, rms: RMS_SHADER, rope: NORM_ROPE_SHADER,
         plemix: PLE_MIX_SHADER, add: ADD_SCALE_SHADER, scale: SCALE_SHADER,
-        gelu: GELU_MUL_SHADER, geluple: GELU_PLE_SHADER, qk: QK_SHADER,
-        softmax: SOFTMAX_SHADER, aout: ATTN_OUT_SHADER, head: BF16_HEAD_SHADER, online: ONLINE_ATTN_SHADER, quantHead: QUANT_HEAD_SHADER};
+        gelu: GELU_MUL_SHADER, geluple: GELU_PLE_SHADER, head: guardedHeadShader(BF16_HEAD_SHADER), online: ONLINE_ATTN_SHADER, quantHead: guardedHeadShader(QUANT_HEAD_SHADER)};
+    if (kvCacheDtype !== "fp32") {
+        shaders.kvPack = cacheWriteShader(kvCacheDtype, false);
+        shaders.packedAttention = onlineShader(kvCacheDtype, attentionDtype, false);
+    }
     for (const [name, code] of Object.entries(shaders)) {
         const module = device.createShaderModule({code, label: name});
         const info = await module.getCompilationInfo();
@@ -1990,8 +1874,14 @@ export class GPUProfiler {
         this.capacity = capacity;
         this.records = [];
         this.querySet = device.createQuerySet({type: "timestamp", count: capacity});
-        this.resolve = device.createBuffer({size: capacity * 8, usage: U.QUERY_RESOLVE | U.COPY_SRC});
-        this.readback = device.createBuffer({size: capacity * 8, usage: U.COPY_DST | U.MAP_READ});
+        try {
+            this.resolve = device.createBuffer({size: capacity * 8, usage: U.QUERY_RESOLVE | U.COPY_SRC});
+            this.readback = device.createBuffer({size: capacity * 8, usage: U.COPY_DST | U.MAP_READ});
+        } catch (error) {
+            this.querySet.destroy();
+            this.resolve?.destroy();
+            throw error;
+        }
     }
     start() {
         if (activeProfiles.has(this.device)) throw new Error("Profiler already active");
@@ -2165,15 +2055,109 @@ function dispatch(encoder, pipe, bind, n, wg = 128) {
     dispatchGrid(encoder, pipe, bind, Math.ceil(n / wg));
 }
 
+// All low-precision kernels preserve the original dispatch geometry and output
+// FP32 layout. Capability checking is separate from a promise of native speed.
+export function supportsPackedIntegerDot() {
+    return globalThis.navigator?.gpu?.wgslLanguageFeatures?.has("packed_4x8_integer_dot_product") === true;
+}
+
+export function mixedProjectionSources(dtype, projection, nativeDot = false, tileRows = 16, variant = null) {
+    validateProjectionPrecision(dtype, projection);
+    if (dtype === "fp32") return {};
+    const native = dtype === "native-fp16";
+    if (native && projection === "fp32") return {};
+    const templateDtype = native ? "fp16" : dtype;
+    const geometry = {rows: tileRows, k: variant?.k ?? 64, n: variant?.n ?? 16};
+    const sources = {
+        decode: decodeProjectionShader(W4_SHADER, templateDtype, projection, nativeDot),
+        pair: decodeProjectionShader(W4_PAIR_SHADER, templateDtype, projection, nativeDot, true, false),
+        gate: decodeProjectionShader(W4_GATE_SHADER, templateDtype, projection, nativeDot, true, true),
+        tiled: tiledProjectionShader(W4_TILED_SHADER, geometry, templateDtype, projection, nativeDot),
+        head4: headProjectionShader(HEAD4_VECTOR_SHADER, 4, templateDtype, projection, nativeDot),
+        head8: headProjectionShader(HEAD8_VECTOR_SHADER, 8, templateDtype, projection, nativeDot),
+    };
+    if (tileRows === 16) sources.tiledGate = tiledProjectionShader(W4_TILED_GATE16_SHADER, geometry, templateDtype, projection, nativeDot, true);
+    if (native) {
+        for (const [kind, code] of Object.entries(sources)) {
+            sources[kind] = nativeMixedProjection(code, {
+                head: kind.startsWith("head"),
+                fused: kind === "gate" || kind === "tiledGate"
+            });
+        }
+    }
+    return sources;
+}
+
+export async function checkedShaderPipeline(device, code, label) {
+    const module = device.createShaderModule({code, label});
+    const info = await module.getCompilationInfo();
+    const errors = info.messages.filter(m => m.type === "error");
+    if (errors.length) throw new Error(`${label}: ${errors.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join("; ")}`);
+    return device.createComputePipelineAsync({label, layout:"auto", compute:{module, entryPoint:"main"}});
+}
+
+// Source specialization shared by all native Turbo pipelines.
+function projectionStorageShader(code, paired = false, fused = false) {
+    return nativeStorageShader(fused ? nativeFusedGate(code) : code, ["x"], paired ? ["ya", "yb"] : fused && code.includes(" ya:array<f32>") ? ["ya"] : ["y"]);
+}
+
+export function onlineShader(kvDtype, attentionDtype, nativeHalf) {
+    validateKVPrecision(kvDtype, attentionDtype);
+    const code = kvDtype === "native-fp16"
+        ? nativeStorageShader(ONLINE_ATTN_SHADER, ["k", "v"])
+        : packedAttentionShader(ONLINE_ATTN_SHADER, kvDtype, attentionDtype);
+    return nativeHalf ? nativeStorageShader(code, ["q"], ["y"]) : code;
+}
+
+export function cacheWriteShader(dtype, nativeHalf) {
+    if (dtype === "fp32" || dtype === "native-fp16") return nativeKVWriteShader(nativeHalf, dtype === "native-fp16");
+    const code = kvPackShader(dtype);
+    return nativeHalf ? nativeStorageShader(code, ["x"]) : code;
+}
+
+// Guard raw logits before softcapping. Compact Argmax already reports invalid logits.
+function guardedHeadShader(code) {
+    code = code.replace("let raw=acc*p.scale;out[p.out_offset+r]=tanh(clamp(raw/p.softcap,-10.0,10.0))*p.softcap;", `let raw=acc*p.scale;
+    if ((bitcast<u32>(raw) & 0x7f800000u) == 0x7f800000u) { out[p.out_offset+r]=raw; }
+    else { out[p.out_offset+r]=tanh(clamp(raw/p.softcap,-10.0,10.0))*p.softcap; }`);
+    code = code.replace("out[p.start+row]=30.0*tanh(clamp(sums[lane]/30.0,-10.0,10.0));", `let raw=sums[lane];
+    if ((bitcast<u32>(raw) & 0x7f800000u) == 0x7f800000u) { out[p.start+row]=raw; }
+    else { out[p.start+row]=30.0*tanh(clamp(raw/30.0,-10.0,10.0)); }`);
+    return code;
+}
+
+function nativeHeadShader(code) {
+    return nativeStorageShader(guardedHeadShader(code), ["x"]);
+}
+
 export class GPUOps {
-    constructor(device) {
+    constructor(device, {activationDtype = "fp32", projectionDtype = "fp32", projectionStorage = "native", integerDot = "auto"} = {}) {
+        validateProjectionPrecision(activationDtype, projectionDtype, integerDot);
         this.device=device;
+        this.nativeHalf = activationDtype === "native-fp16";
+        if (this.nativeHalf && !device.features?.has("shader-f16")) throw new Error("Native FP16 requires shader-f16");
+        if (projectionStorage !== "native") throw new Error("Packed FP16 projection retired; use native storage");
+        this.activationBytes = this.nativeHalf ? 2 : 4;
+        this.mixedProjection = activationDtype !== "fp32" && (!this.nativeHalf || projectionDtype === "fp16");
+        this.uploadActivation = this.nativeHalf ? uploadF16 : uploadF32;
+        this.readActivation = this.nativeHalf ? readF16 : readF32;
+        Object.defineProperties(this, {
+            activationDtype: {value: activationDtype, enumerable: true},
+            projectionDtype: {value: projectionDtype, enumerable: true},
+            projectionStorage: {value: projectionStorage, enumerable: true},
+            integerDot: {value: integerDot, enumerable: true},
+            nativeIntegerDot: {value: integerDot === "auto" && supportsPackedIntegerDot(), enumerable: true}
+        });
+        this.mixedPipelines = new Map();
+        this.packedInputs = new WeakMap();
+        this.packedInputCount = 0;
         this.scratch = new ScratchPool(device);
         this.uniforms = new ImmutableUniformCache(device);
         this.bindings = new BindCache(device);
         this.fusionEnabled = true;
         this.vectorEnabled = true;
         this.prefillTileRows = 8;
+        this.kvPipelines = new Map();
         this.prefillPipelines = new Map();
         this.prefillVariants = new Map();
         this.prefillVariant = null;
@@ -2183,32 +2167,102 @@ export class GPUOps {
         this.fusedPairs = 0;
         this.fusedGates = 0;
         this.p={
-            w4Vector:pipeline(device,W4_VECTOR_SHADER,"w4-vector"),
-            w4PairVector:pipeline(device,W4_PAIR_VECTOR_SHADER,"w4-pair-vector"),
-            w4GateVector:pipeline(device,W4_GATE_VECTOR_SHADER,"w4-gate-vector"),
-            head8Vector:pipeline(device,HEAD8_VECTOR_SHADER,"head8-vector"),
-            head4Vector:pipeline(device,HEAD4_VECTOR_SHADER,"head4-vector"),
-            w4Pair:pipeline(device,W4_PAIR_SHADER,"w4-pair"),
-            w4Gate:pipeline(device,W4_GATE_SHADER,"w4-gate"),
-            w4Tiled:pipeline(device,W4_TILED_SHADER,"w4-tiled"),
+            w4Vector:pipeline(device,(this.nativeHalf ? nativeStorageShader(W4_VECTOR_SHADER, ["x"], ["y"]) : W4_VECTOR_SHADER),"w4-vector"),
+            w4PairVector:pipeline(device,(this.nativeHalf ? nativeStorageShader(W4_PAIR_VECTOR_SHADER, ["x"], ["ya", "yb"]) : W4_PAIR_VECTOR_SHADER),"w4-pair-vector"),
+            w4GateVector:pipeline(device,(this.nativeHalf ? nativeStorageShader(nativeFusedGate(W4_GATE_VECTOR_SHADER), ["x"], ["ya"]) : W4_GATE_VECTOR_SHADER),"w4-gate-vector"),
+            head8Vector:pipeline(device,(this.nativeHalf ? nativeHeadShader(HEAD8_VECTOR_SHADER) : guardedHeadShader(HEAD8_VECTOR_SHADER)),"head8-vector"),
+            head4Vector:pipeline(device,(this.nativeHalf ? nativeHeadShader(HEAD4_VECTOR_SHADER) : guardedHeadShader(HEAD4_VECTOR_SHADER)),"head4-vector"),
+            w4Pair:pipeline(device,(this.nativeHalf ? nativeStorageShader(W4_PAIR_SHADER, ["x"], ["ya", "yb"]) : W4_PAIR_SHADER),"w4-pair"),
+            w4Gate:pipeline(device,(this.nativeHalf ? nativeStorageShader(nativeFusedGate(W4_GATE_SHADER), ["x"], ["ya"]) : W4_GATE_SHADER),"w4-gate"),
+            w4Tiled:pipeline(device,(this.nativeHalf ? nativeStorageShader(W4_TILED_SHADER, ["x"], ["y"]) : W4_TILED_SHADER),"w4-tiled"),
             argmaxFirst:pipeline(device,ARGMAX_FIRST_SHADER,"argmax-first"),
             argmaxFinal:pipeline(device,ARGMAX_FINAL_SHADER,"argmax-final"),
-            w4:pipeline(device,W4_SHADER,"w4a16"),
-            rms:pipeline(device,RMS_SHADER,"rms"),
-            add:pipeline(device,ADD_SCALE_SHADER,"add-scale"),
-            scale:pipeline(device,SCALE_SHADER,"scale"),
-            gelu:pipeline(device,GELU_MUL_SHADER,"gelu-mul"),
-            geluple:pipeline(device,GELU_PLE_SHADER,"gelu-ple"),
-            rope:pipeline(device,NORM_ROPE_SHADER,"norm-rope"),
-            qk:pipeline(device,QK_SHADER,"qk"),
-            softmax:pipeline(device,SOFTMAX_SHADER,"softmax"),
-            aout:pipeline(device,ATTN_OUT_SHADER,"attention-out"),
-            plemix:pipeline(device,PLE_MIX_SHADER,"ple-mix"),
-            head:pipeline(device,BF16_HEAD_SHADER,"bf16-head"),
-            online:pipeline(device,ONLINE_ATTN_SHADER,"online-attention"),
-            quantHead:pipeline(device,QUANT_HEAD_SHADER,"quant-head"),
+            w4:pipeline(device,(this.nativeHalf ? nativeStorageShader(W4_SHADER, ["x"], ["y"]) : W4_SHADER),"w4a16"),
+            rms:pipeline(device,(this.nativeHalf ? nativeStorageShader(RMS_SHADER, ["x"], ["y"]) : RMS_SHADER),"rms"),
+            add:pipeline(device,(this.nativeHalf ? nativeStorageShader(ADD_SCALE_SHADER, ["a", "b"], ["y"]) : ADD_SCALE_SHADER),"add-scale"),
+            scale:pipeline(device,(this.nativeHalf ? nativeStorageShader(SCALE_SHADER, ["a"], ["y"]) : SCALE_SHADER),"scale"),
+            gelu:pipeline(device,(this.nativeHalf ? nativeStorageShader(GELU_MUL_SHADER, ["gate", "up"], ["y"]) : GELU_MUL_SHADER),"gelu-mul"),
+            geluple:pipeline(device,(this.nativeHalf ? nativeStorageShader(GELU_PLE_SHADER, ["gate", "ple"], ["y"]) : GELU_PLE_SHADER),"gelu-ple"),
+            rope:pipeline(device,(this.nativeHalf ? nativeStorageShader(NORM_ROPE_SHADER, ["x"], ["y"]) : NORM_ROPE_SHADER),"norm-rope"),
+            plemix:pipeline(device,(this.nativeHalf ? nativeStorageShader(PLE_MIX_SHADER, ["proj", "tokenple"], ["y"]) : PLE_MIX_SHADER),"ple-mix"),
+            head:pipeline(device,(this.nativeHalf ? nativeHeadShader(BF16_HEAD_SHADER) : guardedHeadShader(BF16_HEAD_SHADER)),"bf16-head"),
+            online:pipeline(device,(this.nativeHalf ? nativeStorageShader(ONLINE_ATTN_SHADER, ["q"], ["y"]) : ONLINE_ATTN_SHADER),"online-attention"),
+            quantHead:pipeline(device,(this.nativeHalf ? nativeHeadShader(QUANT_HEAD_SHADER) : guardedHeadShader(QUANT_HEAD_SHADER)),"quant-head"),
         };
         this.dummy=uploadF32(device,new Float32Array([1]),U.STORAGE,"dummy-scale");
+    }
+    precisionSummary() {
+        return {
+            activationDtype: this.activationDtype,
+            projectionDtype: this.projectionDtype,
+            projectionStorage: this.nativeHalf && this.projectionDtype === "fp16" ? this.projectionStorage : (this.nativeHalf ? "native" : this.activationDtype),
+            activationStorage: this.nativeHalf ? "fp16" : "fp32",
+            activationBytes: this.activationBytes,
+            accumulation: this.projectionDtype === "int8" ? "int32 (projection) / fp32 (other)" : "fp32",
+            integerDot: this.integerDot,
+            nativeIntegerDot: this.nativeIntegerDot,
+            packedInputCount: this.packedInputCount,
+            bf16HeadArithmetic: "fp32"
+        };
+    }
+    async preparePrecision(kvCacheDtype = "fp32", attentionDtype = "fp32") {
+        validateKVPrecision(kvCacheDtype, attentionDtype);
+        if (kvCacheDtype === "native-fp16" && !this.device.features?.has("shader-f16")) throw new Error("Native FP16 KV requires shader-f16");
+        const modes = new Set([kvCacheDtype]);
+        if (this.mixedProjection && !this.nativeHalf) modes.add(this.activationDtype);
+        for (const dtype of modes) {
+            const direct = this.nativeHalf ? dtype === "native-fp16" : dtype === "fp32";
+            if (!direct) {
+                const key = `kv-pack-${dtype}`;
+                this.kvPipelines.set(key, await checkedShaderPipeline(this.device, cacheWriteShader(dtype, this.nativeHalf), key));
+            }
+        }
+        if (kvCacheDtype !== "fp32") {
+            const key = `online-${kvCacheDtype}-${attentionDtype}`;
+            this.kvPipelines.set(key, await checkedShaderPipeline(this.device, onlineShader(kvCacheDtype, attentionDtype, this.nativeHalf), key));
+        }
+        await this.prepareMixedTile(this.prefillTileRows, this.prefillVariant?.config ?? null);
+    }
+    mixedTileKey(rows, variant) { return `${rows}-${variant?.k ?? 64}-${variant?.n ?? 16}`; }
+    async prepareMixedTile(rows, variant = null) {
+        if (!this.mixedProjection) return;
+        const key = this.mixedTileKey(rows, variant);
+        if (this.mixedPipelines.has(key)) return;
+        const sources = mixedProjectionSources(this.activationDtype, this.projectionDtype, this.nativeIntegerDot, rows, variant);
+        const pipes = {};
+        for (const [kind, code] of Object.entries(sources)) {
+            // Non-tiled sources do not depend on the prefill geometry.
+            if (kind !== "tiled" && kind !== "tiledGate" && this.mixedPipelines.has(kind)) {
+                pipes[kind] = this.mixedPipelines.get(kind);
+            } else {
+                pipes[kind] = await checkedShaderPipeline(this.device, code, `mixed-${this.activationDtype}-${this.projectionDtype}-${kind}-${key}`);
+                if (kind !== "tiled" && kind !== "tiledGate") this.mixedPipelines.set(kind, pipes[kind]);
+            }
+        }
+        this.mixedPipelines.set(key, pipes);
+    }
+    mixedForCurrentTile() {
+        const key = this.mixedTileKey(this.prefillTileRows, this.prefillTileRows === 16 ? this.prefillVariant?.config : null);
+        const pipes = this.mixedPipelines.get(key);
+        if (!pipes) throw new Error("Mixed precision pipelines not prepared: " + key);
+        return pipes;
+    }
+    projectionInput(encoder, source, rows, width, garbage) {
+        if (!this.mixedProjection || this.nativeHalf) return source;
+        if (!garbage) throw new Error("Packed activation lifetime requires garbage list");
+        let entry = this.packedInputs.get(garbage);
+        if (!entry || entry.encoder !== encoder) { entry = {encoder, inputs: new Map()}; this.packedInputs.set(garbage, entry); }
+        const inputs = entry.inputs;
+        let shapes = inputs.get(source);
+        if (!shapes) { shapes = new Map(); inputs.set(source, shapes); }
+        const key = `${rows}:${width}`;
+        if (shapes.has(key)) return shapes.get(key);
+        const destination = this.scratch.acquire(rows * kvRowBytes(width, this.activationDtype), "projection-input-packed");
+        garbage.push(destination);
+        this.packCacheRows(encoder, source, destination, rows, width, rows, 0, this.activationDtype, garbage);
+        shapes.set(key, destination);
+        this.packedInputCount++;
+        return destination;
     }
     params(garbage, bytes, fill) {
         if (!garbage) throw new Error("Uniform lifetime requires garbage list");
@@ -2225,11 +2279,13 @@ export class GPUOps {
     }
     pairedW4(encoder,a,b,x,rows,garbage,activate=false) {
         if(!this.canPair(a,b,rows)) throw new Error("Incompatible paired projections");
-        const y=this.emptyF32(rows*a.outDim,activate?"fused-gelu":"paired-a");
-        const z=activate?null:this.emptyF32(rows*a.outDim,"paired-b");
+        const y=this.emptyActivation(rows*a.outDim,activate?"fused-gelu":"paired-a");
+        const z=activate?null:this.emptyActivation(rows*a.outDim,"paired-b");
         const p=this.uintParams(garbage,new Uint32Array([rows,a.inDim,a.outDim,a.inDim/8,a.groups,a.groupSize,a.groupSize/8,rows*a.outDim]));
-        const pipe=this.vectorEnabled ? (activate?this.p.w4GateVector:this.p.w4PairVector) : (activate?this.p.w4Gate:this.p.w4Pair);
-        const buffers=[x,a.packed,a.scales,b.packed,b.scales,y];
+        const mixed = this.mixedProjection;
+        const pipe=mixed ? this.mixedForCurrentTile()[activate ? "gate" : "pair"] : this.vectorEnabled ? (activate?this.p.w4GateVector:this.p.w4PairVector) : (activate?this.p.w4Gate:this.p.w4Pair);
+        const input = mixed ? this.projectionInput(encoder, x, rows, a.inDim, garbage) : x;
+        const buffers=[input,a.packed,a.scales,b.packed,b.scales,y];
         if(z) buffers.push(z);
         buffers.push(p);
         dispatchGrid(encoder,pipe,this.bindings.get(pipe,buffers),Math.ceil(a.outDim/16),rows);
@@ -2240,11 +2296,32 @@ export class GPUOps {
         return {uniforms:this.uniforms.summary(),bindings:this.bindings.summary(),fusedPairs:this.fusedPairs,fusedGates:this.fusedGates};
     }
     emptyF32(n,label="") { return this.scratch.acquire(n*4,label); }
+    emptyActivation(n,label="") { return this.scratch.acquire(n*this.activationBytes,label); }
     release(buffer) {
         if (!this.scratch.release(buffer)) buffer.destroy();
     }
     releaseAll(buffers) {
+        this.packedInputs.delete(buffers);
         for (const buffer of new Set(buffers)) this.release(buffer);
+    }
+    // Only used on a failed serialized model operation. Old KV buffers and
+    // transient uniforms in garbage are no longer owned by persistent objects.
+    discardFailedWork(garbage, direct, priorLive) {
+        this.packedInputs.delete(garbage);
+        this.bindings.clear();
+        const failed = new Set([...garbage, ...direct]);
+        for (const bucket of this.scratch.free.values()) {
+            for (const buffer of bucket) failed.delete(buffer);
+        }
+        for (const buffer of this.scratch.live) {
+            if (!priorLive.has(buffer)) failed.add(buffer);
+        }
+        for (const buffer of failed) {
+            if (!buffer || priorLive.has(buffer)) continue;
+            this.scratch.live.delete(buffer);
+            buffer.destroy();
+        }
+        this.scratch.trim();
     }
     encodeArgmax(encoder, logits, vocab, garbage) {
         profileGroup(encoder, "Argmax");
@@ -2263,7 +2340,7 @@ export class GPUOps {
             throw new Error("Insufficient workgroup memory");
         }
         const label = `w4-tiled-${tileRows}`;
-        const module = this.device.createShaderModule({code: makePrefillTileShader(tileRows), label});
+        const module = this.device.createShaderModule({code: this.nativeHalf ? projectionStorageShader(makePrefillTileShader(tileRows)) : makePrefillTileShader(tileRows), label});
         const info = await module.getCompilationInfo();
         const errors = info.messages.filter(m => m.type === "error");
         if (errors.length) throw new Error(errors.map(m => m.message).join("; "));
@@ -2280,7 +2357,7 @@ export class GPUOps {
         const pipes = {};
         for (const fused of [false, true]) {
             const label = `w4-tiled-${name}${fused ? "-gate" : ""}`;
-            const module = this.device.createShaderModule({code: makePrefillVariantShader(config, fused), label});
+            const module = this.device.createShaderModule({code: this.nativeHalf ? projectionStorageShader(makePrefillVariantShader(config, fused), false, fused) : makePrefillVariantShader(config, fused), label});
             const info = await module.getCompilationInfo();
             const errors = info.messages.filter(m => m.type === "error");
             if (errors.length) throw new Error(errors.map(m => m.message).join("; "));
@@ -2300,7 +2377,7 @@ export class GPUOps {
             throw new Error("Insufficient workgroup memory for fused Gate/Up");
         }
         const label = "w4-tiled-gate-16";
-        const module = this.device.createShaderModule({code: W4_TILED_GATE16_SHADER, label});
+        const module = this.device.createShaderModule({code: this.nativeHalf ? projectionStorageShader(W4_TILED_GATE16_SHADER, false, true) : W4_TILED_GATE16_SHADER, label});
         const info = await module.getCompilationInfo();
         const errors = info.messages.filter(m => m.type === "error");
         if (errors.length) throw new Error(errors.map(m => m.message).join("; "));
@@ -2320,14 +2397,16 @@ export class GPUOps {
     }
     prefillGate(encoder, a, b, x, rows, garbage) {
         if (!this.canPrefillGate(a, b, rows)) throw new Error("Incompatible fused Gate/Up");
-        const y = this.emptyF32(rows * a.outDim, "prefill-fused-gelu");
+        const y = this.emptyActivation(rows * a.outDim, "prefill-fused-gelu");
         const p = this.uintParams(garbage, new Uint32Array([
             rows, a.inDim, a.outDim, a.inDim / 8, a.groups, a.groupSize,
             a.groupSize / 8, rows * a.outDim
         ]));
         const variant = this.prefillVariant;
-        const pipe = variant?.gate ?? this.prefillGatePipeline;
-        const buffers = [x, a.packed, a.scales, b.packed, b.scales, y, p];
+        const mixed = this.mixedProjection;
+        const pipe = mixed ? this.mixedForCurrentTile().tiledGate : (variant?.gate ?? this.prefillGatePipeline);
+        const input = mixed ? this.projectionInput(encoder, x, rows, a.inDim, garbage) : x;
+        const buffers = [input, a.packed, a.scales, b.packed, b.scales, y, p];
         dispatchGrid(encoder, pipe, this.bindings.get(pipe, buffers), Math.ceil(a.outDim / (variant?.config.n ?? 16)), Math.ceil(rows / 16));
         this.prefillGateDispatches++;
         return y;
@@ -2337,7 +2416,7 @@ export class GPUOps {
         this.prefillTileRows = tileRows;
     }
     w4(encoder, linear, x, rows, garbage=null) {
-        const y=this.emptyF32(rows*linear.outDim,`${linear.name}:out`);
+        const y=this.emptyActivation(rows*linear.outDim,`${linear.name}:out`);
         const p=this.params(garbage,32,d=>{
             const vals=[rows,linear.inDim,linear.outDim,linear.inDim/8,linear.groups,linear.groupSize,linear.groupSize/8,rows*linear.outDim];
             vals.forEach((v,i)=>d.setUint32(i*4,v,true));
@@ -2345,14 +2424,16 @@ export class GPUOps {
         const tiled = rows >= 8;
         const tileRows = this.prefillTileRows;
         const variant = tiled && tileRows === 16 ? this.prefillVariant : null;
-        const pipe = tiled
+        const mixed = this.mixedProjection;
+        const pipe = mixed ? this.mixedForCurrentTile()[tiled ? "tiled" : "decode"] : tiled
             ? (variant?.linear ?? (tileRows === 8 ? this.p.w4Tiled : this.prefillPipelines.get(tileRows)))
             : (this.vectorEnabled ? this.p.w4Vector : this.p.w4);
-        dispatchGrid(encoder,pipe,this.bindings.get(pipe,[x,linear.packed,linear.scales,y,p]),Math.ceil(linear.outDim/(variant?.config.n ?? 16)),tiled ? Math.ceil(rows/tileRows) : rows);
+        const input = mixed ? this.projectionInput(encoder, x, rows, linear.inDim, garbage) : x;
+        dispatchGrid(encoder,pipe,this.bindings.get(pipe,[input,linear.packed,linear.scales,y,p]),Math.ceil(linear.outDim/(variant?.config.n ?? 16)),tiled ? Math.ceil(rows/tileRows) : rows);
         return y;
     }
     rms(encoder,x,rows,width,scale=null,garbage=null) {
-        const y=this.emptyF32(rows*width,"rms-out");
+        const y=this.emptyActivation(rows*width,"rms-out");
         const p=this.params(garbage,32,d=>{
             d.setUint32(0,rows,true);d.setUint32(4,width,true);d.setUint32(8,scale?1:0,true);d.setFloat32(16,1e-6,true);
         });
@@ -2360,49 +2441,71 @@ export class GPUOps {
         return y;
     }
     addScale(encoder,a,b,n,scale=1,garbage=null) {
-        const y=this.emptyF32(n,"add-out");const p=this.params(garbage,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,scale,true);});
+        const y=this.emptyActivation(n,"add-out");const p=this.params(garbage,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,scale,true);});
         dispatch(encoder,this.p.add,this.bindings.get(this.p.add,[a,b,y,p]),n,256);return y;
     }
     scale(encoder,a,n,s,garbage=null) {
-        const y=this.emptyF32(n,"scale-out");const p=this.params(garbage,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,s,true);});
+        const y=this.emptyActivation(n,"scale-out");const p=this.params(garbage,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,s,true);});
         dispatch(encoder,this.p.scale,this.bindings.get(this.p.scale,[a,y,p]),n,256);return y;
     }
     geluMul(encoder,gate,up,n,garbage=null) {
-        const y=this.emptyF32(n,"gelu-mul");const p=this.uintParams(garbage,new Uint32Array([n,0,0,0]));
+        const y=this.emptyActivation(n,"gelu-mul");const p=this.uintParams(garbage,new Uint32Array([n,0,0,0]));
         dispatch(encoder,this.p.gelu,this.bindings.get(this.p.gelu,[gate,up,y,p]),n,256);return y;
     }
     geluPle(encoder,gate,ple,rows,layer,garbage=null) {
-        const n=rows*256,y=this.emptyF32(n,"gelu-ple");const p=this.uintParams(garbage,new Uint32Array([rows,layer,256,n]));
+        const n=rows*256,y=this.emptyActivation(n,"gelu-ple");const p=this.uintParams(garbage,new Uint32Array([rows,layer,256,n]));
         dispatch(encoder,this.p.geluple,this.bindings.get(this.p.geluple,[gate,ple,y,p]),n,256);return y;
     }
     normRope(encoder,x,rows,heads,hd,pos0,scale,ropeProp,base,garbage=null) {
-        const n=rows*heads*hd,y=this.emptyF32(n,"rope-out");
+        const n=rows*heads*hd,y=this.emptyActivation(n,"rope-out");
         const p=this.params(garbage,48,d=>{
             [rows,heads,hd,pos0,Math.floor(ropeProp*hd/2),n,0,0].forEach((v,i)=>d.setUint32(i*4,v,true));
             d.setFloat32(32,1e-6,true);d.setFloat32(36,base,true);
         });
         dispatchGrid(encoder,this.p.rope,this.bindings.get(this.p.rope,[x,scale,y,p]),rows*heads);return y;
     }
-    attention(encoder,q,kcache,vcache,qrows,heads,hd,keylen,qpos0,sliding,window,garbage=null) {
-        const capacity = kcache.size / (hd * 4);
+    kvPipeline(key, code) {
+        if (!this.kvPipelines.has(key)) {
+            this.kvPipelines.set(key, pipeline(this.device, code(), key));
+        }
+        return this.kvPipelines.get(key);
+    }
+    packCacheRows(encoder, source, destination, rows, hd, capacity, startPos, dtype, garbage) {
+        if (destination.size !== capacity * kvRowBytes(hd, dtype) || rows > capacity || source.size < rows * hd * this.activationBytes) {
+            throw new Error("Invalid packed KV write");
+        }
+        const pipe = this.kvPipeline(`kv-pack-${dtype}`, () => cacheWriteShader(dtype, this.nativeHalf));
+        const params = this.uintParams(garbage, new Uint32Array([hd, capacity, startPos, rows]));
+        dispatchGrid(encoder, pipe, this.bindings.get(pipe, [source, destination, params]), rows);
+    }
+    attention(encoder,q,kcache,vcache,qrows,heads,hd,keylen,qpos0,sliding,window,garbage=null,kvCacheDtype="fp32",attentionDtype="fp32") {
+        validateKVPrecision(kvCacheDtype, attentionDtype);
+        const capacity = kcache.size / kvRowBytes(hd, kvCacheDtype);
+        if (!Number.isInteger(capacity) || vcache.size !== kcache.size) throw new Error("Invalid KV buffer layout");
         if (keylen !== qpos0 + qrows || capacity < Math.min(keylen, sliding ? window + qrows - 1 : keylen)) {
             throw new Error("Invalid attention cache range");
         }
-        const out = this.emptyF32(qrows * heads * hd, "online-attn-out");
+        const out = this.emptyActivation(qrows * heads * hd, "online-attn-out");
         const p = this.uintParams(garbage, new Uint32Array([heads, hd, qpos0, window, capacity, sliding ? 1 : 0, 0, 0]));
-        dispatchGrid(encoder, this.p.online, this.bindings.get(this.p.online, [q,kcache,vcache,out,p]), qrows, heads);
+        const pipe = kvCacheDtype === "fp32" ? this.p.online : this.kvPipeline(
+            `online-${kvCacheDtype}-${attentionDtype}`,
+            () => onlineShader(kvCacheDtype, attentionDtype, this.nativeHalf)
+        );
+        dispatchGrid(encoder, pipe, this.bindings.get(pipe, [q,kcache,vcache,out,p]), qrows, heads);
         
         return out;
     }
     quantHeadChunk(encoder,x,chunk,out,bits,garbage) {
         const p = this.uintParams(garbage,new Uint32Array([chunk.rows,chunk.start,bits,0]));
         if (bits!==8 && bits!==4) throw new Error("Unsupported head bits");
-        const pipe=this.vectorEnabled ? (bits===8?this.p.head8Vector:this.p.head4Vector) : this.p.quantHead;
-        dispatchGrid(encoder,pipe,this.bindings.get(pipe,[x,chunk.packed,chunk.scales,out,p]),Math.ceil(chunk.rows/8));
+        const mixed = this.mixedProjection;
+        const pipe=mixed ? this.mixedForCurrentTile()[bits===8?"head8":"head4"] : this.vectorEnabled ? (bits===8?this.p.head8Vector:this.p.head4Vector) : this.p.quantHead;
+        const input = mixed ? this.projectionInput(encoder, x, 1, 1536, garbage) : x;
+        dispatchGrid(encoder,pipe,this.bindings.get(pipe,[input,chunk.packed,chunk.scales,out,p]),Math.ceil(chunk.rows/8));
         
     }
     pleMix(encoder,proj,normScale,tokenPle,rows,garbage=null) {
-        const n=rows*35*256,y=this.emptyF32(n,"ple-mix");const p=this.params(garbage,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,1,true);});
+        const n=rows*35*256,y=this.emptyActivation(n,"ple-mix");const p=this.params(garbage,32,d=>{d.setUint32(0,n,true);d.setFloat32(16,1,true);});
         dispatchGrid(encoder,this.p.plemix,this.bindings.get(this.p.plemix,[proj,normScale,tokenPle,y,p]),rows*35);return y;
     }
     headChunk(encoder,x,weightChunk,out,outOffset,rows,garbage=null) {
@@ -2412,7 +2515,22 @@ export class GPUOps {
         });
         dispatch(encoder,this.p.head,this.bindings.get(this.p.head,[x,weightChunk,out,p]),rows);
     }
-    dispose(){this.bindings.clear();this.uniforms.dispose();this.scratch.dispose();this.dummy.destroy();}
+    dispose() {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.bindings.clear();
+        this.uniforms.dispose();
+        this.scratch.dispose();
+        this.dummy.destroy();
+        this.mixedPipelines.clear();
+        this.kvPipelines.clear();
+        this.prefillPipelines.clear();
+        this.prefillVariants.clear();
+        this.prefillGatePipeline = null;
+        this.prefillVariant = null;
+        this.p = {};
+        this.packedInputs = new WeakMap();
+    }
 }
 
 export class GPUW4Linear {
@@ -2423,10 +2541,20 @@ export class GPUW4Linear {
     static async load(device,reader,base) {
         const pi=reader.info(`${base}.weight_packed`), si=reader.info(`${base}.weight_scale`);
         const outDim=pi.shape[0],inDim=pi.shape[1]*8, groups=si.shape[1],groupSize=inDim/groups;
-        const [pb,sb]=await Promise.all([reader.bytes(`${base}.weight_packed`),reader.bytes(`${base}.weight_scale`)]);
-        return new GPUW4Linear(device,base,inDim,outDim,groupSize,
-            uploadBytes(device,new Uint8Array(pb),U.STORAGE,`${base}:packed`),
-            uploadBytes(device,new Uint8Array(sb),U.STORAGE,`${base}:scales`));
+        const [pb, sb] = await settleReads([
+            Promise.resolve().then(() => reader.bytes(`${base}.weight_packed`)),
+            Promise.resolve().then(() => reader.bytes(`${base}.weight_scale`))
+        ]);
+        const packed = uploadBytes(device, new Uint8Array(pb), U.STORAGE, `${base}:packed`);
+        let scales;
+        try {
+            scales = uploadBytes(device, new Uint8Array(sb), U.STORAGE, `${base}:scales`);
+            return new GPUW4Linear(device, base, inDim, outDim, groupSize, packed, scales);
+        } catch (error) {
+            packed.destroy();
+            scales?.destroy();
+            throw error;
+        }
     }
     dispose(){this.packed.destroy();this.scales.destroy();}
 }
@@ -2461,3 +2589,5 @@ export function topK(logits,k=10) {
 
     return a;
 }
+
+export const TURBO_BUILD = "turbo-1.0.0";
