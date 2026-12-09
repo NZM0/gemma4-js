@@ -8,7 +8,7 @@ const {fetchParameter, parameterIOStats, readRowsBounded, settleReads} = await i
 const {RangeFile} = await import("../bundled-loader.js");
 const {TurboHeadReader} = await import("../head-reader.js");
 const {GPUOps, GPUProfiler, GPUW4Linear, SafeFileReader, W4PleValidationBundle, W4PleShardBundle,
-    RemoteW4PleShardBundle, uploadF16, uploadF32, readF16, readF32} = await import("../gpu-runtime.js");
+    RemoteW4PleShardBundle, uploadF16, uploadF32, readF16, readF32, groupEmbeddingChunks, gatherEmbeddingRows, prepareEmbeddingGather} = await import("../gpu-runtime.js");
 const {Gemma4WebGPU} = await import("../gemma4-webgpu.js");
 const {runReliabilityProbe} = await import("./reliability-probe.js");
 let passed = 0;
@@ -377,7 +377,7 @@ function makeReader(gpu) {
         async pleRowsToGpu(_device, ids) { gpu.hit("ple-read"); return pleDequant(gpu, ids.length); },
     };
 }
-function makeModel(gpu, {bf16Head = false} = {}) {
+function makeModel(gpu, {bf16Head = false, embeddingGather = false} = {}) {
     const reader = makeReader(gpu);
     const headReader = bf16Head ? null : {
         vocab: 262144, bits: 8,
@@ -387,7 +387,7 @@ function makeModel(gpu, {bf16Head = false} = {}) {
             gpu.hit("head-after-yield");
         },
     };
-    return new Gemma4WebGPU(gpu, reader, {headReader, maxSeq: 1024, activationDtype: "native-fp16", projectionDtype: "fp16", projectionStorage: "native", kvCacheDtype: "int8"});
+    return new Gemma4WebGPU(gpu, reader, {headReader, embeddingGather, maxSeq: 1024, activationDtype: "native-fp16", projectionDtype: "fp16", projectionStorage: "native", kvCacheDtype: "int8"});
 }
 function assertOwned(model, gpu) {
     const owned = new Set([model.ops.dummy, model.pleNorm, model.finalNorm]);
@@ -528,5 +528,57 @@ await test("profiler second allocation failure destroys query set and first buff
     assert.throws(() => new GPUProfiler(gpu), /injected GPU failure/);
     assert.equal(queryAlive, false);
     assertEmpty(gpu);
+});
+await test("GPU gather chunk boundaries, duplicates and order; invalid IDs rejected", () => {
+    const a = {start: 0, rows: 2}, b = {start: 2, rows: 2};
+    const groups = groupEmbeddingChunks([a, b], [3, 0, 2, 0, 3]);
+    assert.deepEqual(groups.get(b), [1, 0, 0, 2, 1, 4]);
+    assert.deepEqual(groups.get(a), [0, 1, 0, 3]);
+    for (const id of [-1, 4, 0.5, NaN]) assert.throws(() => groupEmbeddingChunks([a, b], [id]), /Invalid token/);
+});
+await test("actual model gather path uses resident head, no embedding file read, releases output on dispose", async () => {
+    const gpu = fakeGPU(), model = makeModel(gpu, {embeddingGather: true});
+    await model.load();
+    model.headReader.embeddingRows = () => {throw new Error("unexpected CPU read");};
+    assert.equal(model.precisionSummary().embeddingGather, true);
+    assert.equal((await model.greedy([2, 3, 4], 0, {compact: true})).nextTokenId, 17);
+    assertOwned(model, gpu);
+    model.dispose(); assertEmpty(gpu);
+});
+await test("BF16 gather path has no embedding range read after load", async () => {
+    const gpu = fakeGPU(), model = makeModel(gpu, {embeddingGather: true, bf16Head: true});
+    await model.load();
+    model.reader.bf16Rows = () => {throw new Error("unexpected CPU read");};
+    const result = await model.inputBuffers([0, 7, 0]);
+    assert.equal(result.embed.size, 3 * 1536 * 2);
+    result.embed.destroy(); result.ple.destroy();
+    assertOwned(model, gpu); model.dispose(); assertEmpty(gpu);
+});
+for (const [op, label] of [["createBuffer", "token-embed-gather"], ["createBuffer", "embedding-gather-indices"],
+    ["write", "embedding-gather-indices"], ["bind", null], ["dispatch", null], ["finish", null], ["submit", null]]) {
+    await test(`GPU gather failure ${op}/${label}: no orphan and resident buffers preserved`, async () => {
+        const gpu = fakeGPU();
+        const resident = [gpu.createBuffer({size: 1536, label: "packed"}), gpu.createBuffer({size: 96, label: "scales"})];
+        const chunks = [{start: 0, rows: 1, packed: resident[0], scales: resident[1]}];
+        const pipe = await prepareEmbeddingGather(gpu, 8, true);
+        failOnce(gpu, (key, value) => key === op && (label === null || value === label));
+        assert.throws(() => gatherEmbeddingRows(gpu, pipe, chunks, [0, 0], 8, true), /injected GPU failure/);
+        assert.deepEqual([...gpu.live], resident);
+        resident.forEach(b => b.destroy()); assertEmpty(gpu);
+    });
+}
+await test("GPU gather success + terminal PLE error frees gathered buffer", async () => {
+    const gpu = fakeGPU(), model = makeModel(gpu, {embeddingGather: true});
+    await model.load();
+    model.reader.pleRowsToGpu = async () => {throw err;};
+    await assert.rejects(model.inputBuffers([0, 1]), /injected GPU failure/);
+    assertOwned(model, gpu); model.dispose(); assertEmpty(gpu);
+});
+await test("GPU gather terminal error + successful PLE frees both", async () => {
+    const gpu = fakeGPU(), model = makeModel(gpu, {embeddingGather: true});
+    await model.load();
+    failOnce(gpu, (op, label) => op === "createBuffer" && label === "embedding-gather-indices");
+    await assert.rejects(model.inputBuffers([0, 1]), /injected GPU failure/);
+    assertOwned(model, gpu); model.dispose(); assertEmpty(gpu);
 });
 console.log(`PASS ${passed} reliability cases (production JS; simulated GPU/HTTP, no real WGSL execution).`);

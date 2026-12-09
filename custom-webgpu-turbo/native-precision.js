@@ -102,4 +102,36 @@ fn main(@builtin(workgroup_id) g:vec3<u32>, @builtin(local_invocation_index) lan
 }`;
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+// Experimental arithmetic only. Keep storage, operand rounding, product and
+// accumulation independent. FP16 addition necessarily consumes FP16 operands;
+// an FP32 product is converted at that boundary. Return f32 to retain the
+// surrounding shader's storage/reduction interfaces.
+export function arithmeticOptions({operand = "fp32", multiplication = "fp32", accumulation = "fp32"} = {}) {
+    for (const [name, value] of Object.entries({operand, multiplication, accumulation})) {
+        if (!["fp32", "fp16"].includes(value)) throw new Error(`Invalid ${name} precision: ${value}`);
+    }
+    return Object.freeze({operand, multiplication, accumulation});
+}
+
+export function experimentalMacShader(options) {
+    const {operand, multiplication, accumulation} = arithmeticOptions(options);
+    const a = operand === "fp16" ? "f32(f16(left))" : "left";
+    const b = operand === "fp16" ? "f32(f16(right))" : "right";
+    const product = multiplication === "fp16" ? "f32(f16(left) * f16(right))" : `${a} * ${b}`;
+    const sum = accumulation === "fp16" ? "f32(f16(a) + f16(b))" : "a + b";
+    return /* wgsl */`
+fn experimentalAdd(a:f32, b:f32) -> f32 { return ${sum}; }
+fn experimentalMac(acc:f32, left:f32, right:f32) -> f32 {
+    let product = ${product};
+    return experimentalAdd(acc, product);
+}
+fn experimentalDot4(acc:f32, left:vec4<f32>, right:vec4<f32>) -> f32 {
+    var result = acc;
+    for (var i = 0u; i < 4u; i++) {
+        result = experimentalMac(result, left[i], right[i]);
+    }
+    return result;
+}`;
+}
+
+export const TURBO_BUILD = "turbo-1.1.0";

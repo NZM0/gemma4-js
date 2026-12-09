@@ -95,4 +95,4 @@ export async function loadBundled(bits, base = new URL("../", import.meta.url)) 
     return { reader, headReader };
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+export const TURBO_BUILD = "turbo-1.1.0";

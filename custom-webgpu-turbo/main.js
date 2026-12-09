@@ -204,9 +204,14 @@ function syncPrecisionUi() {
     $("#precision-custom").hidden = $("#precision-preset").value !== "custom";
     const act = $("#activation-dtype").value;
     for (const option of $("#projection-dtype").options) {
-        option.disabled = option.value !== "fp32" && !(act === "native-fp16" && option.value === "fp16") && !(act === "int8" && option.value === "int8");
+        option.disabled = option.value === "int8" ? act !== "int8" : option.value === "fp16" && act === "int8";
     }
     if ($("#projection-dtype").selectedOptions[0]?.disabled) $("#projection-dtype").value = "fp32";
+    for (const id of ["#projection-multiplication", "#projection-accumulation"]) {
+        const control = $(id);
+        control.disabled = act === "int8" || $("#projection-dtype").value === "int8";
+        if (control.disabled) control.value = "fp32";
+    }
 }
 for (const id of ["#precision-preset", "#kv-dtype", "#activation-dtype", "#projection-dtype"]) $(id).onchange = syncPrecisionUi;
 syncPrecisionUi();
@@ -214,9 +219,13 @@ syncPrecisionUi();
 function selectedPrecision(adapter) {
     const {preset, precision} = resolvePrecisionPreset($("#precision-preset").value, adapter.features.has("shader-f16"), {
         kvCacheDtype: $("#kv-dtype").value,
-        attentionDtype: "fp32",
+        attentionDtype: $("#attention-operand").value,
+        attentionMultiplication: $("#attention-multiplication").value,
+        attentionAccumulation: $("#attention-accumulation").value,
         activationDtype: $("#activation-dtype").value,
         projectionDtype: $("#projection-dtype").value,
+        projectionMultiplication: $("#projection-multiplication").value,
+        projectionAccumulation: $("#projection-accumulation").value,
         projectionStorage: "native"
     });
     log("Selected precision:", preset);
@@ -405,6 +414,7 @@ loadBtn.onclick = async () => {
                     maxSeq: Number($("#max-seq").value),
                     ...precision,
                     headReader,
+                    embeddingGather: $("#embedding-gather").checked,
 
                     lmChunkRows: Number($("#lm-chunk").value),
 
@@ -478,7 +488,7 @@ async function configurePrefill(inputIds) {
         });
     } else if (mode === "auto") {
         // Cache only a device/browser-specific choice; no model state is persisted.
-        const key = "gemma4-prefill-turbo-1.0.0:" + JSON.stringify([navigator.userAgent, adapterIdentity, model.headReader?.bits ?? 0, model.kvCacheDtype, model.attentionDtype, model.activationDtype, model.projectionDtype, model.ops.nativeIntegerDot, model.projectionStorage]);
+        const key = "gemma4-prefill-turbo-1.1.0:" + JSON.stringify([navigator.userAgent, adapterIdentity, model.headReader?.bits ?? 0, model.kvCacheDtype, model.attentionDtype, model.activationDtype, model.projectionDtype, model.ops.nativeIntegerDot, model.projectionStorage, model.ops.projectionMath, model.ops.attentionMath, model.embeddingGather]);
         const persistent = Boolean(adapterIdentity && adapterIdentity.replace(/\|/g, ""));
         let selected = autoSession;
         if (persistent && !selected) {

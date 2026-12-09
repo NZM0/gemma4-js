@@ -1,10 +1,10 @@
-// Cache storage is independent of FP32 attention arithmetic. INT8 rows
+// Cache storage is independent of attention arithmetic. INT8 rows
 // contain an FP32 scale followed by packed signed bytes.
 export function validateKVPrecision(kvCacheDtype = "fp32", attentionDtype = "fp32") {
     if (!["fp32", "native-fp16", "int8"].includes(kvCacheDtype)) {
         throw new Error(`Unsupported KV cache dtype: ${kvCacheDtype}`);
     }
-    if (attentionDtype !== "fp32") throw new Error("Turbo uses FP32 attention arithmetic");
+    if (!["fp32", "fp16"].includes(attentionDtype)) throw new Error(`Unsupported attention operand: ${attentionDtype}`);
 }
 
 export function kvRowBytes(headDim, dtype = "fp32") {
@@ -77,6 +77,7 @@ fn main(@builtin(workgroup_id) g:vec3<u32>, @builtin(local_invocation_index) lan
 // Read compressed K/V directly. No full-cache expansion, no Q/AV quantization.
 export function packedAttentionShader(reference, kvDtype, attentionDtype = "fp32") {
     validateKVPrecision(kvDtype, attentionDtype);
+    if (attentionDtype !== "fp32") throw new Error("Packed fast attention helper requires FP32 arithmetic");
     if (kvDtype === "fp32") return reference;
     if (kvDtype !== "int8") throw new Error("INT8 KV reader required");
     const helpers = /* wgsl */`
@@ -116,4 +117,4 @@ fn vValue(position:u32, d:u32) -> f32 { return f32(vInt(position, d)) * vScale(p
                 }`);
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+export const TURBO_BUILD = "turbo-1.1.0";

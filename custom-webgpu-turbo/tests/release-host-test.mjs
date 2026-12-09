@@ -20,7 +20,7 @@ for(const [name,[activationDtype,projectionDtype,kv]] of Object.entries(configs)
 }
 const expected = JSON.parse(await readFile(new URL('./release-shader-fixture.json', import.meta.url), 'utf8'));
 assert.deepEqual(output, expected);
-assert.equal(assertTurboBuild(), 'turbo-1.0.0');
+assert.equal(assertTurboBuild(), 'turbo-1.1.0');
 assert.equal(resolvePrecisionPreset('auto', true).preset, 'native8');
 assert.equal(resolvePrecisionPreset('auto', false).preset, 'reference');
 assert.throws(() => resolvePrecisionPreset('native8', false));

@@ -358,3 +358,70 @@ pre {
 .source-fields[hidden] {
     display: none;
 }
+
+
+/* Runtime controls must not stretch with the custom settings panel. */
+.runtime-grid {
+    align-items: start;
+    grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+}
+
+.runtime-grid label {
+    min-width: 0;
+    align-content: start;
+}
+
+.runtime-grid select {
+    min-width: 0;
+    min-height: 36px;
+    padding: 6px 8px;
+}
+
+.runtime-grid input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+    justify-self: start;
+    transform: none;
+}
+
+.inline-check {
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    line-height: 1.5;
+}
+
+.runtime-custom {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+    align-items: start;
+    gap: 14px;
+    padding: 16px;
+    border: 1px solid #34343a;
+    border-radius: 8px;
+    background: #111114;
+}
+
+.runtime-custom[hidden] {
+    display: none;
+}
+
+.runtime-custom h3,
+.runtime-custom > small {
+    grid-column: 1 / -1;
+}
+
+.runtime-custom h3 {
+    margin: 0;
+    color: #d6d6dc;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.runtime-custom > small {
+    color: #aaaab2;
+    line-height: 1.5;
+}

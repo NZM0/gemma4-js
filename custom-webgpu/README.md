@@ -1,4 +1,4 @@
-# Custom WebGPU Reference — 1.0.0 (unified source)
+# Custom WebGPU Reference — 1.0.1 (unified source)
 
 One source implementation for FP32 and Native FP16 with selectable KV storage.
 `gemma4-webgpu.js` contains the shared model/forward; `gpu-runtime.js` contains
@@ -22,13 +22,13 @@ full historical logit parity test.
 | Original | FP32 | FP32 | FP32 | FP32 |
 | Mixed (default) | native f16 | FP32 | FP32 | native f16 |
 | Memory Efficient | native f16 | FP32 | FP32 | INT8 |
-| Aggressive (experimental) | native f16 | FP16 | FP16 | native f16 |
+| Aggressive | native f16 | FP16 | FP16 | native f16 |
 
 Custom permits independent projection/attention accumulation and FP32, FP16,
 or INT8 KV storage **with FP16 activation**. FP32 activation supports
 only the all-FP32 configuration in this version. FP32 KV
 storage with FP16 activation stores the already-rounded FP16 values exactly;
-it does not recover lost precision. Original, Mixed and Memory Efficient were exercised in the Mac model regression. Other combinations remain experimental.
+it does not recover lost precision. Original, Mixed and Memory Efficient were exercised in the Mac model regression. Other combinations have limited model-level validation; FP16 accumulation may reduce accuracy.
 RMSNorm reductions, RoPE angle, softmax, attention scores/probabilities and
 final logits retain FP32. Existing INT4 QAT weights, signed W4 PLE and BF16
 head are unchanged. INT8/INT4 heads remain in Turbo, not this base runtime.
@@ -53,7 +53,7 @@ From repository root, use the existing `python3 serve_bundled.py` command and
 open `https://localhost:8000/`. Choose Custom WebGPU. All base precision presets
 use `custom-webgpu/`. Choose the configuration before preloading the model. For local
 model files use the original `webgpu-distribution/core.safetensors` (including
-BF16 tied head) plus the full `ple-w4/` folder. Remote URL remains the existing
+BF16 tied head) plus the full `ple-w4/` folder. Bundled / same server uses those same files under `webgpu-distribution/` via bounded HTTP Range requests; run `serve_bundled.py`. Remote URL remains the existing
 webgpu-w4 distribution. Do not select Turbo core-no-head here.
 
 Programmatic use (in a browser with WebGPU):
@@ -83,7 +83,7 @@ at load time. Optional diagnostic hooks are retained for regression tests;
 statistics code is dynamically imported only when diagnostic mode is requested.
 The existing finite-logit scan, full-logit/top-10 API, cache bounds checks and
 error handling remain intact. UI animation is in the demo, not the runtime.
-No GPU compact-argmax modification in the base runtime. No changes to Turbo or TF.js.
+No GPU compact-argmax modification in the base runtime. The Reference 1.0.1 update changes only UI labels and the independent Bundled loader; Reference arithmetic and TF.js are unchanged.
 
 ## Mac model regression (RC2, 2026-12-07)
 

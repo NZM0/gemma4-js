@@ -229,4 +229,4 @@ export function headProjectionShader(reference, bits, dtype, projection, nativeD
     return replaceRequired(shader, output, "out[p.start+row]=select(bitcast<u32>(30.0*tanh(clamp(sums[lane]*xScale(0u)/30.0,-10.0,10.0))), 0x7fc00000u, xInvalid(0u));");
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+export const TURBO_BUILD = "turbo-1.1.0";

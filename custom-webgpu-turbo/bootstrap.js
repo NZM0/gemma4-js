@@ -3,7 +3,7 @@
     "use strict";
 
     const script = document.currentScript;
-    const build = "turbo-1.0.0";
+    const build = "turbo-1.1.0";
     const output = document.getElementById(script.dataset.output);
     const status = document.getElementById(script.dataset.status);
     const controls = script.dataset.controls.split(" ").map(id => document.getElementById(id));

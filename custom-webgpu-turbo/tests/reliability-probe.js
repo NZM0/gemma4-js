@@ -9,6 +9,7 @@ export async function runReliabilityProbe(model, ids, inventory, {network = true
     const originalFetch = globalThis.fetch;
     const originalEmbedding = model.headReader.embeddingRows;
     const originalPle = model.reader.pleRowsToGpu;
+    const originalGather = model.embeddingGatherPipeline;
     const injectedError = new Error("Injected terminal embedding failure (test only)");
     let injectedRange = null;
     let pleBuffer = null;
@@ -24,6 +25,9 @@ export async function runReliabilityProbe(model, ids, inventory, {network = true
                 return originalFetch.call(globalThis, url, options);
             };
         }
+        // Deliberately exercise the old CPU read path. The production Gather
+        // branch no longer calls embeddingRows; its ownership is tested separately.
+        model.embeddingGatherPipeline = null;
         model.headReader.embeddingRows = async () => { throw injectedError; };
         model.reader.pleRowsToGpu = async function(...args) {
             const buffer = await originalPle.apply(this, args);
@@ -41,6 +45,7 @@ export async function runReliabilityProbe(model, ids, inventory, {network = true
     } finally {
         globalThis.fetch = originalFetch;
         model.headReader.embeddingRows = originalEmbedding;
+        if (originalGather !== undefined) model.embeddingGatherPipeline = originalGather;
         model.reader.pleRowsToGpu = originalPle;
     }
     const after = inventory();

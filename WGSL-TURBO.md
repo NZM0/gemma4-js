@@ -2,9 +2,13 @@
 
 Independent text-only Gemma 4 E2B-it inference in JavaScript and WebGPU/WGSL. No external ML runtime. The original reference remains available.
 
-## Turbo 1.0.0
+## Turbo 1.1.0
 
-The UI now defaults to Auto precision (Native FP16 + INT8 KV if supported, otherwise FP32) and WideDot4. Native Tile + INT8 KV is also selectable. The original FP32 constructor defaults remain. Packed FP16 execution and low-precision QK/AV have been retired; dynamic INT8 projection remains experimental. See [runtime presets](custom-webgpu-turbo/README.md) and [release audit](custom-webgpu-turbo/docs/RELEASE-1.0.0.md). The measurements and default statements below describe historical phases, not new release GPU measurements.
+GPU tied embedding gather is enabled by default and can be disabled before model load. BF16, INT8 and INT4 head buffers are reused without changing the parameter format. Custom FP16 products and accumulation are available independently for projection and attention; `nativeMath8` and `aggressive` are explicit research presets. Auto and established preset arithmetic remain unchanged. See [release notes and validation coverage](custom-webgpu-turbo/docs/RELEASE-1.1.0.md).
+
+## Turbo 1.0.0 (historical)
+
+The 1.0.0 UI defaults to Auto precision (Native FP16 + INT8 KV if supported, otherwise FP32) and WideDot4. Native Tile + INT8 KV is also selectable. The original FP32 constructor defaults remain. Packed FP16 execution and low-precision QK/AV have been retired; dynamic INT8 projection remains experimental. See [runtime presets](custom-webgpu-turbo/README.md) and [release audit](custom-webgpu-turbo/docs/RELEASE-1.0.0.md). The measurements and default statements below describe historical phases, not new release GPU measurements.
 
 ## Prepare model data
 

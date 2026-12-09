@@ -38,4 +38,4 @@ export function halfBitsToFloat32(bits) {
     return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+export const TURBO_BUILD = "turbo-1.1.0";

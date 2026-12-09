@@ -15,11 +15,12 @@ import {
     readF32,
     topK,
     decodeArgmax,
+    prepareEmbeddingGather,
+    gatherEmbeddingRows,
 } from "./gpu-runtime.js";
 
 import { InferenceStates, commonPrefixLength } from "./inference-state.js";
 import { kvRowBytes, validateKVPrecision } from "./kv-precision.js";
-import { validateProjectionPrecision } from "./projection-precision.js";
 export { CacheBudgetError } from "./inference-state.js";
 
 const U=GPUBufferUsage;
@@ -237,10 +238,9 @@ export class KVCache {
 }
 
 export class Gemma4WebGPU {
-    constructor(device,reader,{maxSeq=MAX_SEQ_DEFAULT,lmChunkRows=4096,headReader=null,log=()=>{},kvCacheDtype="fp32",attentionDtype="fp32",activationDtype="fp32",projectionDtype="fp32",projectionStorage="native",integerDot="auto",onDiagnostic=null}={}) {
+    constructor(device,reader,{maxSeq=MAX_SEQ_DEFAULT,lmChunkRows=4096,headReader=null,log=()=>{},kvCacheDtype="fp32",attentionDtype="fp32",activationDtype="fp32",projectionDtype="fp32",projectionStorage="native",integerDot="auto",onDiagnostic=null,embeddingGather=true,projectionMultiplication="fp32",projectionAccumulation="fp32",attentionMultiplication="fp32",attentionAccumulation="fp32"}={}) {
         validateKVPrecision(kvCacheDtype, attentionDtype);
-        validateProjectionPrecision(activationDtype, projectionDtype, integerDot);
-        if ((activationDtype === "native-fp16" || kvCacheDtype === "native-fp16") && !device.features?.has("shader-f16")) throw new Error("Native FP16 requires shader-f16");
+        if ((activationDtype === "native-fp16" || kvCacheDtype === "native-fp16" || attentionDtype === "fp16") && !device.features?.has("shader-f16")) throw new Error("Native FP16 requires shader-f16");
         Object.assign(this,{device,reader,maxSeq,lmChunkRows,headReader,log});
         Object.defineProperties(this, {
             kvCacheDtype: { value: kvCacheDtype, enumerable: true },
@@ -251,7 +251,8 @@ export class Gemma4WebGPU {
             integerDot: { value: integerDot, enumerable: true }
         });
         if (!Number.isInteger(maxSeq) || maxSeq<1 || maxSeq>4096) throw new Error("maxSeq must be 1..4096");
-        this.ops=new GPUOps(device, {activationDtype, projectionDtype, projectionStorage, integerDot});
+        this.ops=new GPUOps(device, {activationDtype, projectionDtype, projectionStorage, integerDot,
+            projectionMultiplication, projectionAccumulation, attentionMultiplication, attentionAccumulation});
         this.layers=[];
         this._states = new InferenceStates(this, layer => new KVCache(
             this.device, layer.s.headDim, this.maxSeq, `layer${layer.i}`, !layer.s.full, null, this.kvCacheDtype
@@ -272,6 +273,8 @@ export class Gemma4WebGPU {
             model._diagnostic("device-lost", {reason: info.reason, message: info.message});
         });
         this.lmChunks=[];
+        this.embeddingGather = Boolean(embeddingGather);
+        this.embeddingGatherPipeline = null;
         this.loaded=false;
         this.prefillBlockSize = PREFILL_BLOCK;
         this.prefillFenceEvery = 0;
@@ -324,6 +327,9 @@ export class Gemma4WebGPU {
                 scopes++;
                 await this.ops.preparePrecision(this.kvCacheDtype, this.attentionDtype);
                 await this._load();
+                if (this.embeddingGather) {
+                    this.embeddingGatherPipeline = await prepareEmbeddingGather(this.device, this.headReader?.bits ?? 0, this.ops.nativeHalf);
+                }
             } catch (error) {
                 failure = error;
             } finally {
@@ -496,6 +502,9 @@ export class Gemma4WebGPU {
             activationDtype: this.activationDtype,
             projectionDtype: this.projectionDtype,
             projectionStorage: this.projectionStorage,
+            projectionMath: ops.projectionMath,
+            attentionMath: ops.attentionMath,
+            embeddingGather: Boolean(this.embeddingGatherPipeline),
             nativeIntegerDot: this.ops.nativeIntegerDot,
             diagnostic: Boolean(diagnostic)
         });
@@ -578,9 +587,12 @@ export class Gemma4WebGPU {
 
     async inputBuffers(tokenIds) {
         // Defer both calls so synchronous throws are also settled before cleanup.
-        const embedPromise = Promise.resolve().then(() => this.headReader
-            ? this.headReader.embeddingRows(tokenIds)
-            : this.reader.bf16Rows("model.language_model.embed_tokens.weight", tokenIds));
+        const gather = this.embeddingGatherPipeline;
+        const embedPromise = Promise.resolve().then(() => gather
+            ? gatherEmbeddingRows(this.device, gather, this.lmChunks, tokenIds, this.headReader?.bits ?? 0, this.ops.nativeHalf)
+            : this.headReader
+                ? this.headReader.embeddingRows(tokenIds)
+                : this.reader.bf16Rows("model.language_model.embed_tokens.weight", tokenIds));
         const plePromise = Promise.resolve().then(async () => {
             if (typeof this.reader.pleRowsToGpu === "function") {
                 return this.reader.pleRowsToGpu(this.device, tokenIds, this.ops.nativeHalf);
@@ -591,6 +603,7 @@ export class Gemma4WebGPU {
         const [embed, ple] = await Promise.allSettled([embedPromise, plePromise]);
         if (embed.status === "rejected" || ple.status === "rejected") {
             if (ple.status === "fulfilled") ple.value.destroy();
+            if (gather && embed.status === "fulfilled") embed.value.destroy();
             if (embed.status === "rejected" && ple.status === "rejected") {
                 throw new AggregateError([embed.reason, ple.reason], `Embedding and PLE reads failed: ${String(embed.reason)} / ${String(ple.reason)}`);
             }
@@ -598,7 +611,7 @@ export class Gemma4WebGPU {
         }
         try {
             return {
-                embed: this.ops.uploadActivation(this.device, embed.value, U.STORAGE, "token-embed"),
+                embed: gather ? embed.value : this.ops.uploadActivation(this.device, embed.value, U.STORAGE, "token-embed"),
                 ple: ple.value,
             };
         } catch (error) {
@@ -1071,7 +1084,8 @@ export class Gemma4WebGPU {
     }
     precisionSummary() {
         return {kvCacheDtype: this.kvCacheDtype, attentionDtype: this.attentionDtype,
-            ...this.ops.precisionSummary(), headBits: this.headReader?.bits ?? 0};
+            ...this.ops.precisionSummary(), headBits: this.headReader?.bits ?? 0,
+            embeddingGather: Boolean(this.embeddingGatherPipeline)};
     }
 
     cacheSummary() {
@@ -1107,9 +1121,10 @@ export class Gemma4WebGPU {
         this.ops.dispose();
         this.layers.length = 0;
         this.lmChunks.length = 0;
+        this.embeddingGatherPipeline = null;
         this.topProj = this.pleNorm = this.finalNorm = null;
         this.reader = this.headReader = null;
     }
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+export const TURBO_BUILD = "turbo-1.1.0";

@@ -11,7 +11,7 @@ const originalFetch = globalThis.fetch;
 const originalError = console.error;
 const errors = [];
 console.error = error => errors.push(String(error));
-const build = "turbo-1.0.0";
+const build = "turbo-1.1.0";
 let serial = 0;
 
 function element(value = "") {
@@ -76,7 +76,7 @@ try {
     r = await run("./main.js", {real: true});
     assert.equal(r.get("load").disabled, false);
     assert.equal(r.get("status").textContent, "IDLE");
-    assert.match(r.get("output").textContent, /WGSL Turbo turbo-1\.0\.0 — build verified/);
+    assert.match(r.get("output").textContent, /WGSL Turbo turbo-1\.1\.0 — build verified/);
     assert.match(r.get("output").textContent, /Standalone tokenizer load failed/);
     assert.equal(r.get("local-source-fields").hidden, true);
     assert.equal(r.get("bundled-source-fields").hidden, false);

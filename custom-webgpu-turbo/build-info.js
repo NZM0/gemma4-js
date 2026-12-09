@@ -13,7 +13,7 @@ import * as module10 from "./inference-state.js";
 import * as module11 from "./half.js";
 import * as module12 from "./standalone-tokenizer.js";
 
-export const TURBO_RELEASE = "turbo-1.0.0";
+export const TURBO_RELEASE = "turbo-1.1.0";
 
 export function assertTurboBuild() {
     const modules = {

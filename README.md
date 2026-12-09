@@ -1,6 +1,6 @@
 # gemma4-js
 
-> Custom WebGPU Reference 1.0.0 — December 2026 (unified FP32 / Native FP16 / INT8 KV)
+> Custom WebGPU Reference 1.0.1 / WGSL Turbo 1.1.0 — December 2026 (unified FP32 / Native FP16 / INT8 KV)
 
 A from-scratch JavaScript port / runtime project for **Gemma 4 E2B-it**.
 
@@ -56,7 +56,7 @@ The fifth path is `custom-webgpu-turbo/`: the independent optimized WGSL runtime
 
 The base WebGPU precision presets share a single model implementation, reader,
 tokenizer and WGSL source generator in `custom-webgpu/`. Turbo and the three
-TensorFlow.js paths remain independent. Turbo 1.0.0 now also supports native
+TensorFlow.js paths remain independent. Turbo 1.1.0 supports native
 FP16 and INT8 KV, with optimized presets and a separate experimental INT8 projection.
 
 ## Recommended runtime
@@ -77,14 +77,14 @@ https://huggingface.co/NZM0/gemma-4-E2B-it-webgpu-w4/resolve/main
 No local model checkpoint is required.
 
 The same runtime retains **Local files** mode for offline use, research,
-modified weights, and debugging.
+modified weights, and debugging. **Bundled / same server** is also available in Reference 1.0.1 using `serve_bundled.py` and the original CORE/PLE distribution.
 
 ## Custom WebGPU: unified precision runtime
 
 The base runtime defaults to Native FP16 Mixed (FP16 storage with FP32
 accumulation). Original FP32 is available on adapters without `shader-f16`.
 Memory Efficient additionally uses symmetric INT8 KV storage. Aggressive and
-custom FP16 accumulation settings are experimental. The existing QAT INT4 body,
+custom FP16 accumulation settings are selectable research configurations with limited validation. The existing QAT INT4 body,
 W4 PLE and BF16 tied head distribution is unchanged. Turbo's INT8/INT4 head
 formats are not supported by this base runtime.
 
@@ -94,10 +94,14 @@ not an independently verified Google BF16 implementation. Developer tests are gr
 generation and not linked from the public UI. The preview-only FP16 directory is not part
 of the release; use `custom-webgpu/` for all base precision presets.
 
+## WGSL Turbo 1.1.0
+
+GPU tied embedding gather reuses resident BF16, INT8 or INT4 LM-head weights, avoiding embedding row reads during inference. PLE loading is unchanged. Custom precision exposes independent operand, product and accumulation settings for projection and attention. Existing Auto and established presets retain their arithmetic settings. See the [1.1.0 release notes](custom-webgpu-turbo/docs/RELEASE-1.1.0.md) for measured results and validation limits.
+
 ## WGSL Turbo: optimized prefill
 
 The existing Turbo engine now supports opt-in prefill profiles without changing
-model weights or tokenizer. Wide + Dot4 is the Turbo 1.0.0 UI default;
+model weights or tokenizer. Wide + Dot4 is the Turbo UI default;
 Legacy remains selectable. In `custom-webgpu-turbo/`, select **Prefill profile** under Runtime.
 
 | Profile | Suggested use |
@@ -324,7 +328,7 @@ for the model distribution and its license information.
 
 ## Status
 
-Before tagging a final `v1.0.0`, verify:
+Deployment smoke checks (repeat only for affected paths):
 
 - Custom WebGPU Remote mode against the public Hugging Face repository.
 - A second run uses browser cache as expected.

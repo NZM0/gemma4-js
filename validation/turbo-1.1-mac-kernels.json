@@ -1,0 +1,386 @@
+{
+    "build": "turbo-1.1.0-dev.1",
+    "started": "2026-12-09T02:37:40.678Z",
+    "cases": [
+        {
+            "name": "Gather BF16 -> FP32",
+            "status": "pass",
+            "result": {
+                "count": 12288,
+                "maxAbs": 0,
+                "tolerance": 0
+            }
+        },
+        {
+            "name": "Gather INT4 -> FP32",
+            "status": "pass",
+            "result": {
+                "count": 12288,
+                "maxAbs": 0,
+                "tolerance": 0
+            }
+        },
+        {
+            "name": "Gather INT8 -> FP32",
+            "status": "pass",
+            "result": {
+                "count": 12288,
+                "maxAbs": 0,
+                "tolerance": 0
+            }
+        },
+        {
+            "name": "Gather BF16 -> FP16",
+            "status": "pass",
+            "result": {
+                "count": 12288,
+                "maxAbs": 0,
+                "tolerance": 0
+            }
+        },
+        {
+            "name": "Gather INT4 -> FP16",
+            "status": "pass",
+            "result": {
+                "count": 12288,
+                "maxAbs": 0,
+                "tolerance": 0
+            }
+        },
+        {
+            "name": "Gather INT8 -> FP16",
+            "status": "pass",
+            "result": {
+                "count": 12288,
+                "maxAbs": 0,
+                "tolerance": 0
+            }
+        },
+        {
+            "name": "Projection nativeMath8 (FP16 product / FP32 sum)",
+            "status": "pass",
+            "result": [
+                {
+                    "rows": 3,
+                    "tileRows": 8,
+                    "variant": null,
+                    "linear": {
+                        "count": 57,
+                        "maxAbs": 0.00006103515625,
+                        "tolerance": 0.002
+                    },
+                    "pair": [
+                        {
+                            "count": 57,
+                            "maxAbs": 0.00006103515625,
+                            "tolerance": 0.002
+                        },
+                        {
+                            "count": 57,
+                            "maxAbs": 0.0001220703125,
+                            "tolerance": 0.002
+                        }
+                    ],
+                    "fused": {
+                        "count": 57,
+                        "maxAbs": 0.00000762939453125,
+                        "tolerance": 0.003
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 8,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.000244140625,
+                        "tolerance": 0.002
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 16,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.000244140625,
+                        "tolerance": 0.002
+                    },
+                    "fused": {
+                        "count": 323,
+                        "maxAbs": 0.00000762939453125,
+                        "tolerance": 0.003
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 16,
+                    "variant": "wideDot4",
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.000244140625,
+                        "tolerance": 0.002
+                    },
+                    "fused": {
+                        "count": 323,
+                        "maxAbs": 0.00000762939453125,
+                        "tolerance": 0.003
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 32,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.000244140625,
+                        "tolerance": 0.002
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Projection aggressive (FP16 product / FP16 sum)",
+            "status": "pass",
+            "result": [
+                {
+                    "rows": 3,
+                    "tileRows": 8,
+                    "variant": null,
+                    "linear": {
+                        "count": 57,
+                        "maxAbs": 0.00018310546875,
+                        "tolerance": 0.002
+                    },
+                    "pair": [
+                        {
+                            "count": 57,
+                            "maxAbs": 0.00018310546875,
+                            "tolerance": 0.002
+                        },
+                        {
+                            "count": 57,
+                            "maxAbs": 0.00018310546875,
+                            "tolerance": 0.002
+                        }
+                    ],
+                    "fused": {
+                        "count": 57,
+                        "maxAbs": 0.000011444091796875,
+                        "tolerance": 0.003
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 8,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.0003662109375,
+                        "tolerance": 0.002
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 16,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.0003662109375,
+                        "tolerance": 0.002
+                    },
+                    "fused": {
+                        "count": 323,
+                        "maxAbs": 0.00002288818359375,
+                        "tolerance": 0.003
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 16,
+                    "variant": "wideDot4",
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.00048828125,
+                        "tolerance": 0.002
+                    },
+                    "fused": {
+                        "count": 323,
+                        "maxAbs": 0.00002288818359375,
+                        "tolerance": 0.003
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 32,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0.00048828125,
+                        "tolerance": 0.002
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Projection FP32 storage + FP16 operands",
+            "status": "pass",
+            "result": [
+                {
+                    "rows": 3,
+                    "tileRows": 8,
+                    "variant": null,
+                    "linear": {
+                        "count": 57,
+                        "maxAbs": 0,
+                        "tolerance": 0.00002
+                    },
+                    "pair": [
+                        {
+                            "count": 57,
+                            "maxAbs": 0,
+                            "tolerance": 0.00002
+                        },
+                        {
+                            "count": 57,
+                            "maxAbs": 0,
+                            "tolerance": 0.00002
+                        }
+                    ],
+                    "fused": {
+                        "count": 57,
+                        "maxAbs": 4.656612873077393e-10,
+                        "tolerance": 0.00005
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 8,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0,
+                        "tolerance": 0.00002
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 16,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0,
+                        "tolerance": 0.00002
+                    },
+                    "fused": {
+                        "count": 323,
+                        "maxAbs": 9.313225746154785e-10,
+                        "tolerance": 0.00005
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 16,
+                    "variant": "wideDot4",
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0,
+                        "tolerance": 0.00002
+                    },
+                    "fused": {
+                        "count": 323,
+                        "maxAbs": 9.313225746154785e-10,
+                        "tolerance": 0.00005
+                    }
+                },
+                {
+                    "rows": 17,
+                    "tileRows": 32,
+                    "variant": null,
+                    "linear": {
+                        "count": 323,
+                        "maxAbs": 0,
+                        "tolerance": 0.00002
+                    }
+                }
+            ]
+        },
+        {
+            "name": "Attention fp32 / FP16 product / FP32 sum",
+            "status": "pass",
+            "result": {
+                "count": 8,
+                "maxAbs": 0.00000762939453125,
+                "tolerance": 0.002
+            }
+        },
+        {
+            "name": "Attention fp32 / FP16 product / FP16 sum",
+            "status": "pass",
+            "result": {
+                "count": 8,
+                "maxAbs": 0.00002288818359375,
+                "tolerance": 0.002
+            }
+        },
+        {
+            "name": "Attention native-fp16 / FP16 product / FP32 sum",
+            "status": "pass",
+            "result": {
+                "count": 8,
+                "maxAbs": 0.00000762939453125,
+                "tolerance": 0.002
+            }
+        },
+        {
+            "name": "Attention native-fp16 / FP16 product / FP16 sum",
+            "status": "pass",
+            "result": {
+                "count": 8,
+                "maxAbs": 0.00002288818359375,
+                "tolerance": 0.002
+            }
+        },
+        {
+            "name": "Attention int8 / FP16 product / FP32 sum",
+            "status": "pass",
+            "result": {
+                "count": 8,
+                "maxAbs": 0.00000762939453125,
+                "tolerance": 0.002
+            }
+        },
+        {
+            "name": "Attention int8 / FP16 product / FP16 sum",
+            "status": "pass",
+            "result": {
+                "count": 8,
+                "maxAbs": 0.00002288818359375,
+                "tolerance": 0.002
+            }
+        },
+        {
+            "name": "Attention FP32 activation + FP16 accumulator",
+            "status": "pass",
+            "result": {
+                "count": 8,
+                "maxAbs": 0.000021436717361211777,
+                "tolerance": 0.002
+            }
+        },
+        {
+            "name": "Independent arithmetic shader compilation matrix",
+            "status": "pass",
+            "result": {
+                "compiled": 48
+            }
+        }
+    ],
+    "status": "pass",
+    "adapter": {
+        "shaderF16": true,
+        "description": "",
+        "vendor": "apple"
+    },
+    "finished": "2026-12-09T02:37:43.925Z"
+}

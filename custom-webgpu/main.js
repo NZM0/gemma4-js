@@ -1,5 +1,6 @@
 import { presets, validatePrecision } from "./precision-config.js";
 import { selectRuntime } from "./reference-runtime.js";
+import { loadBundled } from "./bundled-loader.js";
 
 import {
     Gemma4Tokenizer
@@ -29,6 +30,11 @@ function syncSourceUi() {
     const mode = $("#model-source")?.value ?? "local";
     const local = $("#local-source-fields");
     const remote = $("#remote-source-fields");
+    const bundled = $("#bundled-source-fields");
+
+    if (bundled) {
+        bundled.hidden = mode !== "bundled";
+    }
 
     if (local) {
         local.hidden = mode !== "local";
@@ -245,6 +251,8 @@ loadBtn.onclick = async () => {
             }
 
             reader = await CorePlusRemoteW4PleReader.fromBaseUrl(baseUrl);
+        } else if (sourceMode === "bundled") {
+            reader = await loadBundled(CorePlusW4PleShardReader);
         } else {
             const coreFile = $("#core-file").files[0];
             const pleFiles = Array.from($("#ple-shard-directory").files ?? []);
@@ -300,7 +308,7 @@ loadBtn.onclick = async () => {
 
         log("CUSTOM WEBGPU / REFERENCE");
 
-        log("build          : reference-1.0.0");
+        log("build          : reference-1.0.1");
         log("precision      :", JSON.stringify(precision));
 
         log("========================================");
@@ -323,12 +331,15 @@ loadBtn.onclick = async () => {
 
         log("[model sources]");
 
-        log("source mode    :", $("#model-source").value);
+        log("source mode    :", sourceMode);
 
-        if ($("#model-source").value === "remote") {
+        if (sourceMode === "remote") {
             log("CORE           : remote core.safetensors / cached range chunks");
 
             log("PLE            : remote W4 shards / Browser Cache");
+        } else if (sourceMode === "bundled") {
+            log("CORE           : same-server core.safetensors / HTTP ranges");
+            log("PLE            : same-server W4 shards / HTTP ranges");
         } else {
             log("CORE           : local core.safetensors");
 

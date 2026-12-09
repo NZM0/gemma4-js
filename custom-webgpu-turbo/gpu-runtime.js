@@ -1,6 +1,6 @@
 import { fetchParameter, RetryableReadError, groupRows, settleReads, readRowsBounded, BoundedReadCache } from "./parameter-io.js";
 import { float32ToHalfBits, halfBitsToFloat32 } from "./half.js";
-import { nativeStorageShader, nativeFusedGate, nativeMixedProjection, nativeKVWriteShader } from "./native-precision.js";
+import { nativeStorageShader, nativeFusedGate, nativeMixedProjection, nativeKVWriteShader, enableHalf, arithmeticOptions, experimentalMacShader } from "./native-precision.js";
 
 // Step 10.19: GPU-resident Gemma 4 E2B-it QAT W4A16 runtime.
 // Heavy model math stays in WebGPU buffers. CPU is used only for
@@ -1843,14 +1843,16 @@ function pipeline(device, code, label) {
     });
 }
 
-export async function validateShaders(device, log = () => {}, { kvCacheDtype = "fp32", attentionDtype = "fp32" } = {}) {
+export async function validateShaders(device, log = () => {}, { kvCacheDtype = "fp32", attentionDtype = "fp32", attentionMultiplication = "fp32", attentionAccumulation = "fp32" } = {}) {
     validateKVPrecision(kvCacheDtype, attentionDtype);
     const shaders = {head8Vector: guardedHeadShader(HEAD8_VECTOR_SHADER), head4Vector: guardedHeadShader(HEAD4_VECTOR_SHADER), w4Vector: W4_VECTOR_SHADER, w4PairVector: W4_PAIR_VECTOR_SHADER, w4GateVector: W4_GATE_VECTOR_SHADER, w4Pair: W4_PAIR_SHADER, w4Gate: W4_GATE_SHADER, w4: W4_SHADER, w4Tiled: W4_TILED_SHADER, argmaxFirst: ARGMAX_FIRST_SHADER, argmaxFinal: ARGMAX_FINAL_SHADER, rms: RMS_SHADER, rope: NORM_ROPE_SHADER,
         plemix: PLE_MIX_SHADER, add: ADD_SCALE_SHADER, scale: SCALE_SHADER,
         gelu: GELU_MUL_SHADER, geluple: GELU_PLE_SHADER, head: guardedHeadShader(BF16_HEAD_SHADER), online: ONLINE_ATTN_SHADER, quantHead: guardedHeadShader(QUANT_HEAD_SHADER)};
     if (kvCacheDtype !== "fp32") {
         shaders.kvPack = cacheWriteShader(kvCacheDtype, false);
-        shaders.packedAttention = onlineShader(kvCacheDtype, attentionDtype, false);
+        shaders.packedAttention = onlineShader(kvCacheDtype, attentionDtype, false, {multiplication: attentionMultiplication, accumulation: attentionAccumulation});
+    } else if (attentionDtype !== "fp32" || attentionMultiplication !== "fp32" || attentionAccumulation !== "fp32") {
+        shaders.experimentalAttention = onlineShader(kvCacheDtype, attentionDtype, false, {multiplication: attentionMultiplication, accumulation: attentionAccumulation});
     }
     for (const [name, code] of Object.entries(shaders)) {
         const module = device.createShaderModule({code, label: name});
@@ -2096,16 +2098,99 @@ export async function checkedShaderPipeline(device, code, label) {
     return device.createComputePipelineAsync({label, layout:"auto", compute:{module, entryPoint:"main"}});
 }
 
+// Custom body MACs preserve the released dispatch geometry, tiling and fusion.
+// For Dot4 tiles, explicit per-element MACs replace the intrinsic so that FP16
+// product and accumulation rounding points are not hidden inside an FP32 dot.
+export function experimentalProjectionSources(nativeHalf, options, tileRows = 8, variant = null) {
+    const arithmetic = arithmeticOptions(options);
+    const helpers = experimentalMacShader(arithmetic);
+    const requireReplace = (source, before, after) => {
+        if (!source.includes(before)) throw new Error("Experimental projection template changed: " + before);
+        return source.replace(before, after);
+    };
+    const decorate = (source, reads, writes, fused = false) => {
+        let code = requireReplace(source, "@compute @workgroup_size(128)", helpers + "\n@compute @workgroup_size(128)");
+        if (nativeHalf) code = nativeStorageShader(fused ? nativeFusedGate(code) : code, reads, writes);
+        return enableHalf(code);
+    };
+    let decode = requireReplace(W4_SHADER, "acc+=x[r*p.in_dim+wordIndex*8u+k]*f32(q)*sc;",
+        "acc = experimentalMac(acc, x[r*p.in_dim+wordIndex*8u+k], f32(q)*sc);");
+    decode = requireReplace(decode, "sums[lane]+=sums[lane+stride];", "sums[lane] = experimentalAdd(sums[lane], sums[lane+stride]);");
+    const pair = (source, fused) => {
+        let code = requireReplace(source, "aa+=v*f32(i32((pa>>(k*4u))&15u)-8)*ca;",
+            "aa = experimentalMac(aa, v, f32(i32((pa>>(k*4u))&15u)-8)*ca);");
+        code = requireReplace(code, "bb+=v*f32(i32((pb>>(k*4u))&15u)-8)*cb;",
+            "bb = experimentalMac(bb, v, f32(i32((pb>>(k*4u))&15u)-8)*cb);");
+        code = requireReplace(code, "a[lane]+=a[lane+stride]; b[lane]+=b[lane+stride];",
+            "a[lane] = experimentalAdd(a[lane], a[lane+stride]); b[lane] = experimentalAdd(b[lane], b[lane+stride]);");
+        return decorate(code, ["x"], fused ? ["ya"] : ["ya", "yb"], fused);
+    };
+    function splitProduct(expression) {
+        let depth = 0;
+        for (let i = 0; i < expression.length; i++) {
+            if ("([".includes(expression[i])) depth++;
+            else if (")]".includes(expression[i])) depth--;
+            else if (expression[i] === "*" && depth === 0) return [expression.slice(0, i).trim(), expression.slice(i + 1).trim()];
+        }
+        throw new Error("Missing tiled multiplication: " + expression);
+    }
+    const tiled = (source, fused) => {
+        let count = 0;
+        const code = source.replace(/\b(acc\d*|a[GWUgu]\d+)\s*\+=\s*([^;]+);/g, (_, acc, expression) => {
+            count++;
+            const dot = expression.match(/^dot\((.*),\s*(weight[GWU])\)$/);
+            if (dot) return `${acc} = experimentalDot4(${acc}, ${dot[1]}, ${dot[2]});`;
+            const [a, b] = splitProduct(expression);
+            return `${acc} = experimentalMac(${acc}, ${a}, ${b});`;
+        });
+        if (!count) throw new Error("Missing tiled projection MACs");
+        return decorate(code, ["x"], ["y"], fused);
+    };
+    const result = {
+        decode: decorate(decode, ["x"], ["y"]),
+        pair: pair(W4_PAIR_SHADER, false),
+        gate: pair(W4_GATE_SHADER, true),
+        tiled: tiled(variant ? makePrefillVariantShader(variant, false) : tileRows === 8 ? W4_TILED_SHADER : makePrefillTileShader(tileRows), false)
+    };
+    if (tileRows === 16) result.tiledGate = tiled(variant ? makePrefillVariantShader(variant, true) : W4_TILED_GATE16_SHADER, true);
+    return result;
+}
+
 // Source specialization shared by all native Turbo pipelines.
 function projectionStorageShader(code, paired = false, fused = false) {
     return nativeStorageShader(fused ? nativeFusedGate(code) : code, ["x"], paired ? ["ya", "yb"] : fused && code.includes(" ya:array<f32>") ? ["ya"] : ["y"]);
 }
 
-export function onlineShader(kvDtype, attentionDtype, nativeHalf) {
+// Preserve the released optimized shader byte-for-byte for FP32 arithmetic.
+// Custom FP16 uses the same online attention layout and FP32 softmax state.
+export function onlineShader(kvDtype, attentionDtype, nativeHalf, {multiplication = "fp32", accumulation = "fp32"} = {}) {
     validateKVPrecision(kvDtype, attentionDtype);
-    const code = kvDtype === "native-fp16"
-        ? nativeStorageShader(ONLINE_ATTN_SHADER, ["k", "v"])
-        : packedAttentionShader(ONLINE_ATTN_SHADER, kvDtype, attentionDtype);
+    const arithmetic = arithmeticOptions({operand: attentionDtype, multiplication, accumulation});
+    const experimental = Object.values(arithmetic).includes("fp16");
+    let code = kvDtype === "int8"
+        ? packedAttentionShader(ONLINE_ATTN_SHADER, kvDtype, "fp32")
+        : ONLINE_ATTN_SHADER;
+    if (experimental) {
+        if (kvDtype === "int8") {
+            const dot = /for \(var w = 0u; w < p\.hd \/ 4u; w\+\+\) \{[\s\S]*?score \*= kScale\(key\);/;
+            if (!dot.test(code)) throw new Error("INT8 attention dot template changed");
+            code = code.replace(dot, `for (var d = 0u; d < p.hd; d++) {
+                let kval = f32(kWord(key, d / 4u)[d % 4u]) * kScale(key);
+                score = experimentalMac(score, q[qb+d], kval);
+            }`);
+            code = code.replace("a += weights[t] * vValue(base+t,d);", "a = experimentalMac(a, weights[t], vValue(base+t,d));");
+        } else {
+            code = code.replace("score+=q[qb+d]*k[kb+d];", "score = experimentalMac(score, q[qb+d], k[kb+d]);")
+                .replace("a+=weights[t]*v[((base+t)%p.capacity)*p.hd+d];", "a = experimentalMac(a, weights[t], v[((base+t)%p.capacity)*p.hd+d]);");
+        }
+        if (!code.includes("score = experimentalMac") || !code.includes("a = experimentalMac")) throw new Error("Attention MAC template changed");
+        if (accumulation === "fp16") {
+            code = code.replace("var a=accum[j]*state[2];", "var a = f32(f16(accum[j] * state[2]));");
+        }
+        code = code.replace("@compute @workgroup_size(64)", experimentalMacShader(arithmetic) + "\n@compute @workgroup_size(64)");
+        code = enableHalf(code);
+    }
+    if (kvDtype === "native-fp16") code = nativeStorageShader(code, ["k", "v"]);
     return nativeHalf ? nativeStorageShader(code, ["q"], ["y"]) : code;
 }
 
@@ -2131,8 +2216,18 @@ function nativeHeadShader(code) {
 }
 
 export class GPUOps {
-    constructor(device, {activationDtype = "fp32", projectionDtype = "fp32", projectionStorage = "native", integerDot = "auto"} = {}) {
-        validateProjectionPrecision(activationDtype, projectionDtype, integerDot);
+    constructor(device, {activationDtype = "fp32", projectionDtype = "fp32", projectionStorage = "native", integerDot = "auto",
+        projectionMultiplication = "fp32", projectionAccumulation = "fp32", attentionMultiplication = "fp32", attentionAccumulation = "fp32"} = {}) {
+        const projectionMath = arithmeticOptions({operand: projectionDtype === "int8" ? "fp32" : projectionDtype, multiplication: projectionMultiplication, accumulation: projectionAccumulation});
+        arithmeticOptions({multiplication: attentionMultiplication, accumulation: attentionAccumulation});
+        const customBody = projectionMultiplication === "fp16" || projectionAccumulation === "fp16" || (activationDtype === "fp32" && projectionDtype === "fp16");
+        if (customBody && (activationDtype === "int8" || projectionDtype === "int8")) throw new Error("Experimental FP16 body MACs are independent of the INT8 projection experiment");
+        validateProjectionPrecision(activationDtype, customBody && activationDtype === "fp32" ? "fp32" : projectionDtype, integerDot);
+        this.experimentalProjection = customBody;
+        this.projectionMath = projectionMath;
+        this.attentionMath = Object.freeze({multiplication: attentionMultiplication, accumulation: attentionAccumulation});
+        this.experimentalPipelines = new Map();
+        if ((customBody || Object.values(this.attentionMath).includes("fp16")) && !device.features?.has("shader-f16")) throw new Error("Experimental FP16 arithmetic requires shader-f16");
         this.device=device;
         this.nativeHalf = activationDtype === "native-fp16";
         if (this.nativeHalf && !device.features?.has("shader-f16")) throw new Error("Native FP16 requires shader-f16");
@@ -2198,7 +2293,12 @@ export class GPUOps {
             projectionStorage: this.nativeHalf && this.projectionDtype === "fp16" ? this.projectionStorage : (this.nativeHalf ? "native" : this.activationDtype),
             activationStorage: this.nativeHalf ? "fp16" : "fp32",
             activationBytes: this.activationBytes,
-            accumulation: this.projectionDtype === "int8" ? "int32 (projection) / fp32 (other)" : "fp32",
+            accumulation: this.projectionDtype === "int8" ? "int32 (projection) / fp32 (other)" : this.projectionMath.accumulation,
+            projectionMultiplication: this.projectionMath.multiplication,
+            projectionAccumulation: this.projectionMath.accumulation,
+            attentionMultiplication: this.attentionMath.multiplication,
+            attentionAccumulation: this.attentionMath.accumulation,
+            experimentalProjection: this.experimentalProjection,
             integerDot: this.integerDot,
             nativeIntegerDot: this.nativeIntegerDot,
             packedInputCount: this.packedInputCount,
@@ -2207,7 +2307,7 @@ export class GPUOps {
     }
     async preparePrecision(kvCacheDtype = "fp32", attentionDtype = "fp32") {
         validateKVPrecision(kvCacheDtype, attentionDtype);
-        if (kvCacheDtype === "native-fp16" && !this.device.features?.has("shader-f16")) throw new Error("Native FP16 KV requires shader-f16");
+        if ((kvCacheDtype === "native-fp16" || attentionDtype === "fp16" || Object.values(this.attentionMath).includes("fp16")) && !this.device.features?.has("shader-f16")) throw new Error("FP16 KV/attention requires shader-f16");
         const modes = new Set([kvCacheDtype]);
         if (this.mixedProjection && !this.nativeHalf) modes.add(this.activationDtype);
         for (const dtype of modes) {
@@ -2217,14 +2317,30 @@ export class GPUOps {
                 this.kvPipelines.set(key, await checkedShaderPipeline(this.device, cacheWriteShader(dtype, this.nativeHalf), key));
             }
         }
-        if (kvCacheDtype !== "fp32") {
+        if (kvCacheDtype !== "fp32" || attentionDtype !== "fp32" || Object.values(this.attentionMath).includes("fp16")) {
             const key = `online-${kvCacheDtype}-${attentionDtype}`;
-            this.kvPipelines.set(key, await checkedShaderPipeline(this.device, onlineShader(kvCacheDtype, attentionDtype, this.nativeHalf), key));
+            this.kvPipelines.set(key, await checkedShaderPipeline(this.device, onlineShader(kvCacheDtype, attentionDtype, this.nativeHalf, this.attentionMath), key));
         }
         await this.prepareMixedTile(this.prefillTileRows, this.prefillVariant?.config ?? null);
     }
     mixedTileKey(rows, variant) { return `${rows}-${variant?.k ?? 64}-${variant?.n ?? 16}`; }
     async prepareMixedTile(rows, variant = null) {
+        if (this.experimentalProjection) {
+            const key = this.experimentalTileKey(rows, variant);
+            if (!this.experimentalPipelines.has(key)) {
+                const pipes = {};
+                const sources = experimentalProjectionSources(this.nativeHalf, this.projectionMath, rows, variant);
+                for (const [kind, code] of Object.entries(sources)) {
+                    const reuse = kind === "decode" || kind === "pair" || kind === "gate";
+                    if (reuse && this.experimentalPipelines.has(kind)) pipes[kind] = this.experimentalPipelines.get(kind);
+                    else {
+                        pipes[kind] = await checkedShaderPipeline(this.device, code, `experimental-body-${kind}-${key}`);
+                        if (reuse) this.experimentalPipelines.set(kind, pipes[kind]);
+                    }
+                }
+                this.experimentalPipelines.set(key, pipes);
+            }
+        }
         if (!this.mixedProjection) return;
         const key = this.mixedTileKey(rows, variant);
         if (this.mixedPipelines.has(key)) return;
@@ -2240,6 +2356,15 @@ export class GPUOps {
             }
         }
         this.mixedPipelines.set(key, pipes);
+    }
+    experimentalTileKey(rows, variant) {
+        return `${rows}-${variant?.k ?? 64}-${variant?.n ?? 16}-${variant?.vector ? 1 : 0}-${variant?.dot ? 1 : 0}`;
+    }
+    experimentalForCurrentTile() {
+        const key = this.experimentalTileKey(this.prefillTileRows, this.prefillTileRows === 16 ? this.prefillVariant?.config : null);
+        const pipes = this.experimentalPipelines.get(key);
+        if (!pipes) throw new Error("Experimental body pipelines not prepared: " + key);
+        return pipes;
     }
     mixedForCurrentTile() {
         const key = this.mixedTileKey(this.prefillTileRows, this.prefillTileRows === 16 ? this.prefillVariant?.config : null);
@@ -2283,7 +2408,7 @@ export class GPUOps {
         const z=activate?null:this.emptyActivation(rows*a.outDim,"paired-b");
         const p=this.uintParams(garbage,new Uint32Array([rows,a.inDim,a.outDim,a.inDim/8,a.groups,a.groupSize,a.groupSize/8,rows*a.outDim]));
         const mixed = this.mixedProjection;
-        const pipe=mixed ? this.mixedForCurrentTile()[activate ? "gate" : "pair"] : this.vectorEnabled ? (activate?this.p.w4GateVector:this.p.w4PairVector) : (activate?this.p.w4Gate:this.p.w4Pair);
+        const pipe=this.experimentalProjection ? this.experimentalForCurrentTile()[activate ? "gate" : "pair"] : mixed ? this.mixedForCurrentTile()[activate ? "gate" : "pair"] : this.vectorEnabled ? (activate?this.p.w4GateVector:this.p.w4PairVector) : (activate?this.p.w4Gate:this.p.w4Pair);
         const input = mixed ? this.projectionInput(encoder, x, rows, a.inDim, garbage) : x;
         const buffers=[input,a.packed,a.scales,b.packed,b.scales,y];
         if(z) buffers.push(z);
@@ -2404,7 +2529,7 @@ export class GPUOps {
         ]));
         const variant = this.prefillVariant;
         const mixed = this.mixedProjection;
-        const pipe = mixed ? this.mixedForCurrentTile().tiledGate : (variant?.gate ?? this.prefillGatePipeline);
+        const pipe = this.experimentalProjection ? this.experimentalForCurrentTile().tiledGate : mixed ? this.mixedForCurrentTile().tiledGate : (variant?.gate ?? this.prefillGatePipeline);
         const input = mixed ? this.projectionInput(encoder, x, rows, a.inDim, garbage) : x;
         const buffers = [input, a.packed, a.scales, b.packed, b.scales, y, p];
         dispatchGrid(encoder, pipe, this.bindings.get(pipe, buffers), Math.ceil(a.outDim / (variant?.config.n ?? 16)), Math.ceil(rows / 16));
@@ -2425,7 +2550,7 @@ export class GPUOps {
         const tileRows = this.prefillTileRows;
         const variant = tiled && tileRows === 16 ? this.prefillVariant : null;
         const mixed = this.mixedProjection;
-        const pipe = mixed ? this.mixedForCurrentTile()[tiled ? "tiled" : "decode"] : tiled
+        const pipe = this.experimentalProjection ? this.experimentalForCurrentTile()[tiled ? "tiled" : "decode"] : mixed ? this.mixedForCurrentTile()[tiled ? "tiled" : "decode"] : tiled
             ? (variant?.linear ?? (tileRows === 8 ? this.p.w4Tiled : this.prefillPipelines.get(tileRows)))
             : (this.vectorEnabled ? this.p.w4Vector : this.p.w4);
         const input = mixed ? this.projectionInput(encoder, x, rows, linear.inDim, garbage) : x;
@@ -2487,9 +2612,10 @@ export class GPUOps {
         }
         const out = this.emptyActivation(qrows * heads * hd, "online-attn-out");
         const p = this.uintParams(garbage, new Uint32Array([heads, hd, qpos0, window, capacity, sliding ? 1 : 0, 0, 0]));
-        const pipe = kvCacheDtype === "fp32" ? this.p.online : this.kvPipeline(
+        const standard = kvCacheDtype === "fp32" && attentionDtype === "fp32" && !Object.values(this.attentionMath).includes("fp16");
+        const pipe = standard ? this.p.online : this.kvPipeline(
             `online-${kvCacheDtype}-${attentionDtype}`,
-            () => onlineShader(kvCacheDtype, attentionDtype, this.nativeHalf)
+            () => onlineShader(kvCacheDtype, attentionDtype, this.nativeHalf, this.attentionMath)
         );
         dispatchGrid(encoder, pipe, this.bindings.get(pipe, [q,kcache,vcache,out,p]), qrows, heads);
         
@@ -2523,6 +2649,7 @@ export class GPUOps {
         this.scratch.dispose();
         this.dummy.destroy();
         this.mixedPipelines.clear();
+        this.experimentalPipelines.clear();
         this.kvPipelines.clear();
         this.prefillPipelines.clear();
         this.prefillVariants.clear();
@@ -2590,4 +2717,82 @@ export function topK(logits,k=10) {
     return a;
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+// Use the existing tied head buffers. The head owns them; this reader owns
+// only a transient index buffer and the output activation for the caller.
+export function embeddingGatherShader(bits, nativeHalf = false) {
+    if (![0, 4, 8].includes(bits)) throw new Error("Unsupported embedding gather format");
+    const type = nativeHalf ? "f16" : "f32";
+    const packed = bits !== 0;
+    const decode = packed ? `
+        let perWord = 32u / ${bits}u;
+        let raw = (weight[index / perWord] >> ((index % perWord) * ${bits}u)) & ${(1 << bits) - 1}u;
+        let qvalue = i32(raw << ${32 - bits}u) >> ${32 - bits}u;
+        let si = index / 32u;
+        let scale = bitcast<f32>(((scales[si / 2u] >> ((si % 2u) * 16u)) & 65535u) << 16u);
+        let value = f32(qvalue) * scale;` : `
+        let value = bitcast<f32>(((weight[index / 2u] >> ((index % 2u) * 16u)) & 65535u) << 16u);`;
+    return /* wgsl */ `${nativeHalf ? "enable f16;" : ""}
+@group(0) @binding(0) var<storage,read> weight:array<u32>;
+${packed ? "@group(0) @binding(1) var<storage,read> scales:array<u32>;" : ""}
+@group(0) @binding(${packed ? 2 : 1}) var<storage,read> indices:array<vec2<u32>>;
+@group(0) @binding(${packed ? 3 : 2}) var<storage,read_write> dst:array<${type}>;
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) gid:vec3<u32>, @builtin(local_invocation_index) lane:u32) {
+    let pair = indices[gid.x];
+    for (var d = lane; d < 1536u; d += 128u) {
+        let index = pair.x * 1536u + d;
+        ${decode}
+        dst[pair.y * 1536u + d] = ${type}(value);
+    }
+}`;
+}
+
+export function groupEmbeddingChunks(chunks, ids) {
+    const groups = new Map();
+    for (let position = 0; position < ids.length; position++) {
+        const id = ids[position];
+        if (!Number.isSafeInteger(id) || id < 0) throw new Error("Invalid token id " + id);
+        const chunk = chunks.find(c => id >= c.start && id < c.start + c.rows);
+        if (!chunk) throw new Error("Invalid token id " + id);
+        if (!groups.has(chunk)) groups.set(chunk, []);
+        groups.get(chunk).push(id - chunk.start, position);
+    }
+    return groups;
+}
+
+export async function prepareEmbeddingGather(device, bits, nativeHalf) {
+    return checkedShaderPipeline(device, embeddingGatherShader(bits, nativeHalf), "tied-embedding-gather");
+}
+
+export function gatherEmbeddingRows(device, pipeline, chunks, ids, bits, nativeHalf) {
+    if (ids.length === 0) throw new Error("Embedding gather requires at least one token");
+    const groups = groupEmbeddingChunks(chunks, ids);
+    const usage = GPUBufferUsage;
+    const temporary = [];
+    let output = null;
+    try {
+        output = createBuffer(device, ids.length * 1536 * (nativeHalf ? 2 : 4),
+            usage.STORAGE | usage.COPY_SRC, "token-embed-gather");
+        const encoder = profileEncoder(device, "Tied embedding gather");
+        for (const [chunk, entries] of groups) {
+            const words = new Uint32Array(entries);
+            const indexBuffer = uploadBytes(device, new Uint8Array(words.buffer), usage.STORAGE, "embedding-gather-indices");
+            temporary.push(indexBuffer);
+            const buffers = bits ? [chunk.packed, chunk.scales, indexBuffer, output] : [chunk.buffer, indexBuffer, output];
+            const binding = device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries: buffers.map((buffer, binding) => ({binding, resource: {buffer}}))
+            });
+            dispatchGrid(encoder, pipeline, binding, entries.length / 2);
+        }
+        submitProfileEncoder(device, encoder);
+        return output;
+    } catch (error) {
+        output?.destroy();
+        throw error;
+    } finally {
+        for (const buffer of temporary) buffer.destroy();
+    }
+}
+
+export const TURBO_BUILD = "turbo-1.1.0";

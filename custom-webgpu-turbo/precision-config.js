@@ -7,7 +7,9 @@ export const PRECISION_PRESETS = Object.freeze({
     nativeTile: Object.freeze({kvCacheDtype: "native-fp16", attentionDtype: "fp32", activationDtype: "native-fp16", projectionDtype: "fp16", projectionStorage: "native"}),
     nativeTile8: Object.freeze({kvCacheDtype: "int8", attentionDtype: "fp32", activationDtype: "native-fp16", projectionDtype: "fp16", projectionStorage: "native"}),
     kv8: Object.freeze({kvCacheDtype: "int8", attentionDtype: "fp32", activationDtype: "fp32", projectionDtype: "fp32"}),
-    projection8: Object.freeze({kvCacheDtype: "fp32", attentionDtype: "fp32", activationDtype: "int8", projectionDtype: "int8"})
+    projection8: Object.freeze({kvCacheDtype: "fp32", attentionDtype: "fp32", activationDtype: "int8", projectionDtype: "int8"}),
+    nativeMath8: Object.freeze({kvCacheDtype: "int8", attentionDtype: "fp16", activationDtype: "native-fp16", projectionDtype: "fp16", projectionMultiplication: "fp16", projectionAccumulation: "fp32", attentionMultiplication: "fp16", attentionAccumulation: "fp32"}),
+    aggressive: Object.freeze({kvCacheDtype: "native-fp16", attentionDtype: "fp16", activationDtype: "native-fp16", projectionDtype: "fp16", projectionMultiplication: "fp16", projectionAccumulation: "fp16", attentionMultiplication: "fp16", attentionAccumulation: "fp16"})
 });
 
 export const PRECISION_LABELS = Object.freeze({
@@ -17,11 +19,15 @@ export const PRECISION_LABELS = Object.freeze({
     nativeTile: "Native FP16 + Native Tile (fast prefill candidate)",
     nativeTile8: "Native Tile + INT8 KV (iPhone stress-tested)",
     kv8: "FP32 + INT8 KV (no shader-f16 required)",
-    projection8: "INT8 Projection (experimental; not Mobile QAT)"
+    projection8: "INT8 Projection (experimental; not Mobile QAT)",
+    nativeMath8: "Native FP16 products + FP32 sums / INT8 KV",
+    aggressive: "Native FP16 products and sums / FP16 KV"
 });
 
 export function requiresShaderF16(precision) {
-    return precision.activationDtype === "native-fp16" || precision.kvCacheDtype === "native-fp16";
+    return precision.activationDtype === "native-fp16" || precision.kvCacheDtype === "native-fp16" ||
+        [precision.projectionDtype, precision.projectionMultiplication, precision.projectionAccumulation,
+            precision.attentionDtype, precision.attentionMultiplication, precision.attentionAccumulation].includes("fp16");
 }
 
 export function resolvePrecisionPreset(preset, shaderF16, custom = null) {
@@ -36,4 +42,4 @@ export function resolvePrecisionPreset(preset, shaderF16, custom = null) {
     return {preset, precision: {...precision}};
 }
 
-export const TURBO_BUILD = "turbo-1.0.0";
+export const TURBO_BUILD = "turbo-1.1.0";

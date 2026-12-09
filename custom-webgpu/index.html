@@ -49,6 +49,7 @@
 
                 <select id="model-source">
                     <option value="local">Local files</option>
+                    <option value="bundled">Bundled / same server</option>
                     <option value="remote" selected>Remote / Hugging Face</option>
                 </select>
             </label>
@@ -86,6 +87,13 @@
                     </small>
                 </label>
             </div>
+        </div>
+
+        <div id="bundled-source-fields" class="source-fields" hidden>
+            <label>
+                Bundled CORE / PLE
+                <small>Uses ../webgpu-distribution/core.safetensors and ple-w4/. HTTP Range support required.</small>
+            </label>
         </div>
 
         <div
@@ -135,7 +143,7 @@
                     <option value="original">Original FP32</option>
                     <option value="mixed" selected>Native FP16 Mixed</option>
                     <option value="memory">Memory Efficient (INT8 KV)</option>
-                    <option value="aggressive">Aggressive (experimental)</option>
+                    <option value="aggressive">Aggressive</option>
                     <option value="custom">Custom</option>
                 </select>
             </label>
@@ -143,10 +151,10 @@
                 <select id="activation"><option value="fp32">FP32</option><option value="fp16" selected>Native FP16</option></select>
             </label>
             <label>Projection accumulation
-                <select id="accumulation"><option value="fp32">FP32</option><option value="fp16">FP16 (experimental)</option></select>
+                <select id="accumulation"><option value="fp32">FP32</option><option value="fp16">Native FP16</option></select>
             </label>
             <label>Attention accumulation
-                <select id="attention-accumulation"><option value="fp32">FP32</option><option value="fp16">FP16 (experimental)</option></select>
+                <select id="attention-accumulation"><option value="fp32">FP32</option><option value="fp16">Native FP16</option></select>
             </label>
             <label>KV cache storage
                 <select id="kv-dtype"><option value="fp32">FP32</option><option value="fp16" selected>FP16</option><option value="int8">INT8</option></select>
@@ -309,13 +317,13 @@
             </button>
         </div>
 
-        <pre id="output">Prepare tokenizer files, choose Local or Remote, then preload the GPU model.</pre>
+        <pre id="output">Prepare tokenizer files, choose Local, Bundled or Remote, then preload the GPU model.</pre>
     </section>
 </main>
 
 <script
     type="module"
-    src="./main.js?v=reference-1.0.0"
+    src="./main.js?v=reference-1.0.1"
 ></script>
 </body>
 </html>

@@ -12,12 +12,12 @@
     >
 
     <title>
-        Gemma 4 — WGSL Turbo 1.0.0
+        Gemma 4 — WGSL Turbo 1.1.0
     </title>
 
     <link
         rel="stylesheet"
-        href="./style.css"
+        href="./style.css?v=1.1.0"
     >
 </head>
 
@@ -25,7 +25,7 @@
 <main>
     <header>
         <div class="eyebrow">
-            GEMMA 4 / WGSL TURBO 1.0.0
+            GEMMA 4 / WGSL TURBO 1.1.0-DEV.1
         </div>
 
         <h1>
@@ -164,7 +164,7 @@
             02 / Runtime
         </h2>
 
-        <div class="grid">
+        <div class="grid runtime-grid">
             <label>
                 KV cache capacity
 
@@ -202,17 +202,8 @@
                 </select>
                 <small>Dot4 changes FP32 accumulation order. Auto tunes on the first suitable prompt.</small>
             </label>
-            <div id="prefill-custom" hidden>
-                <label>Weight sharing rows <select id="pf-rows"><option>8</option><option selected>16</option><option>32</option></select></label>
-                <label><input id="pf-fusion" type="checkbox" checked> Prefill MLP Fusion</label>
-                <label>Tile <select id="pf-tile"><option value="standard">Standard</option><option value="wide">Wide</option></select></label>
-                <label><input id="pf-dot" type="checkbox"> Dot4</label>
-                <label>Block size <select id="pf-block"><option>16</option><option selected>32</option><option>64</option><option>128</option></select></label>
-                <label>Fence interval <select id="pf-fence"><option>0</option><option selected>5</option><option>10</option><option>15</option></select></label>
-                <label>Pass grouping <select id="pf-group"><option value="0">Off</option><option>4</option><option>32</option></select></label>
-                <small>Large blocks and reduced fences can cause mobile GPU failures.</small>
-            </div>
-            <label><input id="pf-retune" type="checkbox"> Ignore saved Auto result once</label>
+
+            <label class="inline-check"><input id="pf-retune" type="checkbox"> Ignore saved Auto result once</label>
             <label>
                 Precision preset (applied on model preload)
                 <select id="precision-preset">
@@ -225,22 +216,19 @@
                     <option value="kv8">FP32 + INT8 KV (no shader-f16 required)</option>
                     <optgroup label="Advanced / research">
                         <option value="projection8">INT8 Projection (experimental; not Mobile QAT)</option>
+                        <option value="nativeMath8">Native FP16 products + FP32 sums / INT8 KV</option>
+                        <option value="aggressive">Aggressive — FP16 products and sums / FP16 KV</option>
                         <option value="custom">Custom</option>
                     </optgroup>
                 </select>
                 <small id="precision-capability">Auto falls back to FP32 on adapters without shader-f16. Head weight bits are independent; FP32 accumulation and attention in the native modes.</small>
             </label>
-            <div id="precision-custom" hidden>
-                <label>KV storage <select id="kv-dtype"><option>fp32</option><option value="native-fp16">Native FP16</option><option>int8</option></select></label>
-                <label>Activation / projection input <select id="activation-dtype"><option>fp32</option><option value="native-fp16">Native FP16 stream</option><option value="int8">FP32 stream + INT8 projection input (experimental)</option></select></label>
-                <label>Projection operands <select id="projection-dtype"><option value="fp32">Standard (FP32 MAC)</option><option value="fp16">Native FP16 Tile (FP32 MAC)</option><option value="int8">INT8 (experimental)</option></select></label>
-                <small>QK, AV, softmax and normalization reductions use FP32 arithmetic. INT8 Projection is the dynamic W4 experiment, not the static Mobile QAT scheme.</small>
-            </div>
+
             <label>Integer dot <select id="integer-dot"><option value="auto">Auto (packed dot when supported)</option><option value="portable">Portable integer MAC</option></select></label>
 
+            <label class="inline-check"><input id="embedding-gather" type="checkbox" checked> GPU tied embedding gather (uncheck for CPU baseline)</label>
 
-
-            <label><input id="diagnostic" type="checkbox"> Detailed diagnostic (slow)</label>
+            <label class="inline-check"><input id="diagnostic" type="checkbox"> Detailed diagnostic (slow)</label>
             <label>
                 Max new tokens
 
@@ -261,6 +249,31 @@
                     type="checkbox"
                 >
             </label>
+
+            <div id="prefill-custom" class="runtime-custom" hidden>
+                <h3>Custom Prefill</h3>
+                <label>Weight sharing rows <select id="pf-rows"><option>8</option><option selected>16</option><option>32</option></select></label>
+                <label class="inline-check"><input id="pf-fusion" type="checkbox" checked> Prefill MLP Fusion</label>
+                <label>Tile <select id="pf-tile"><option value="standard">Standard</option><option value="wide">Wide</option></select></label>
+                <label class="inline-check"><input id="pf-dot" type="checkbox"> Dot4</label>
+                <label>Block size <select id="pf-block"><option>16</option><option selected>32</option><option>64</option><option>128</option></select></label>
+                <label>Fence interval <select id="pf-fence"><option>0</option><option selected>5</option><option>10</option><option>15</option></select></label>
+                <label>Pass grouping <select id="pf-group"><option value="0">Off</option><option>4</option><option>32</option></select></label>
+                <small>Large blocks and reduced fences can cause mobile GPU failures.</small>
+            </div>
+
+            <div id="precision-custom" class="runtime-custom" hidden>
+                <h3>Custom Precision</h3>
+                <label>KV storage <select id="kv-dtype"><option>fp32</option><option value="native-fp16">Native FP16</option><option>int8</option></select></label>
+                <label>Activation / projection input <select id="activation-dtype"><option>fp32</option><option value="native-fp16">Native FP16 stream</option><option value="int8">FP32 stream + INT8 projection input (experimental)</option></select></label>
+                <label>Projection operands <select id="projection-dtype"><option value="fp32">FP32 operands</option><option value="fp16">FP16 operands (native tile when available)</option><option value="int8">INT8 (experimental)</option></select></label>
+                <label>Projection multiplication <select id="projection-multiplication"><option value="fp32">FP32</option><option value="fp16">Native FP16</option></select></label>
+                <label>Projection accumulation <select id="projection-accumulation"><option value="fp32">FP32</option><option value="fp16">Native FP16</option></select></label>
+                <label>Attention QK / AV operands <select id="attention-operand"><option value="fp32">FP32</option><option value="fp16">FP16 rounding</option></select></label>
+                <label>Attention QK / AV multiplication <select id="attention-multiplication"><option value="fp32">FP32</option><option value="fp16">Native FP16</option></select></label>
+                <label>Attention QK / AV accumulation <select id="attention-accumulation"><option value="fp32">FP32</option><option value="fp16">Native FP16</option></select></label>
+                <small>FP16 math may lose accuracy or overflow. Softmax, normalization, RoPE angles and final head accumulation/logits stay FP32 (existing INT8 projection experiment remains separate). FP16 multiplication and addition require FP16 operands at their own rounding boundaries.</small>
+            </div>
         </div>
 
         <div class="actions">
@@ -368,7 +381,7 @@
             </button>
         </div>
 
-        <pre id="output">WGSL Turbo 1.0.0: starting module verification…
+        <pre id="output">WGSL Turbo 1.1.0: starting module verification…
 </pre>
     </section>
 </main>
