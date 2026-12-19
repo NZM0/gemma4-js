@@ -94,6 +94,10 @@ not an independently verified Google BF16 implementation. Developer tests are gr
 generation and not linked from the public UI. The preview-only FP16 directory is not part
 of the release; use `custom-webgpu/` for all base precision presets.
 
+## Tokenizer memory optimization
+
+See [compact standalone BPE tokenizer](TOKENIZER_MEMORY.md) for the lossless memory optimization and host verification.
+
 ## WGSL Turbo 1.1.0
 
 GPU tied embedding gather reuses resident BF16, INT8 or INT4 LM-head weights, avoiding embedding row reads during inference. PLE loading is unchanged. Custom precision exposes independent operand, product and accumulation settings for projection and attention. Existing Auto and established presets retain their arithmetic settings. See the [1.1.0 release notes](custom-webgpu-turbo/docs/RELEASE-1.1.0.md) for measured results and validation limits.

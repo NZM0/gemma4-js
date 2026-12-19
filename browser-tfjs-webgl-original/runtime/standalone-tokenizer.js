@@ -291,53 +291,162 @@ function normalizeText(text, normalizer) {
     );
 }
 
+// Compact BPE table: group pairs by left token ID, then sort each group
+// by right token ID. A Float64 entry holds right ID and rank losslessly.
+// Keep the original string-keyed representation for nonstandard vocabularies.
+function compactMergeRanks(merges, vocab, idToToken, addedTokens) {
+    const count = idToToken.length;
+    const stride = merges.length + 1;
+
+    if (count !== vocab.size || count > 1048576 ||
+        !Number.isSafeInteger(count * stride) || merges.length >= 0xffffffff) {
+        return null;
+    }
+
+    for (const [token, id] of vocab) {
+        if (!Number.isInteger(id) || id < 0 || idToToken[id] !== token || token.includes("\u0000")) {
+            return null;
+        }
+    }
+
+    for (const item of addedTokens) {
+        if (vocab.get(item.content) !== Number(item.id)) {
+            return null;
+        }
+    }
+
+    const offsets = new Uint32Array(count + 1);
+
+    for (const item of merges) {
+        const pair = Array.isArray(item) ? item : String(item).split(" ");
+        if (pair.length < 2) return null;
+
+        const left = vocab.get(pair[0]);
+        const right = vocab.get(pair[1]);
+
+        if (left === undefined || right === undefined || !vocab.has(pair[0] + pair[1])) {
+            return null;
+        }
+
+        offsets[left + 1] += 1;
+    }
+
+    for (let i = 1; i < offsets.length; i++) {
+        offsets[i] += offsets[i - 1];
+    }
+
+    const entries = new Float64Array(merges.length);
+    const cursors = offsets.slice(0, count);
+
+    for (let rank = 0; rank < merges.length; rank++) {
+        const item = merges[rank];
+        const pair = Array.isArray(item) ? item : String(item).split(" ");
+        const left = vocab.get(pair[0]);
+        const right = vocab.get(pair[1]);
+        entries[cursors[left]++] = right * stride + rank;
+    }
+
+    for (let left = 0; left < count; left++) {
+        const start = offsets[left];
+        const end = offsets[left + 1];
+
+        if (end - start > 1) {
+            entries.subarray(start, end).sort();
+
+            // Duplicate rules are unusual; preserve the legacy Map semantics
+            // instead of changing how such a tokenizer resolves them.
+            for (let i = start + 1; i < end; i++) {
+                if (Math.floor(entries[i - 1] / stride) === Math.floor(entries[i] / stride)) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    return {
+        size: merges.length,
+        bytes: offsets.byteLength + entries.byteLength,
+        rank(left, right) {
+            if (left === undefined || right === undefined) return undefined;
+
+            let low = offsets[left];
+            let high = offsets[left + 1];
+            const end = high;
+            const target = right * stride;
+
+            while (low < high) {
+                const middle = (low + high) >>> 1;
+
+                if (entries[middle] < target) low = middle + 1;
+                else high = middle;
+            }
+
+            if (low < end && entries[low] < target + stride) {
+                return entries[low] - target;
+            }
+
+            return undefined;
+        },
+    };
+}
+
 export class Gemma4Tokenizer {
     constructor(
         tokenizerJson,
         tokenizerConfig = {},
         generationConfig = {}
     ) {
-        this.json = tokenizerJson;
+        this.json = { normalizer: tokenizerJson.normalizer };
         this.config = tokenizerConfig;
         this.generationConfig = generationConfig;
-        this.model = tokenizerJson.model;
+        const model = tokenizerJson.model;
+        this.model = { type: model?.type };
 
-        if (this.model?.type !== "BPE") {
+        if (model?.type !== "BPE") {
             throw new Error(
-                `Standalone tokenizer currently expects BPE tokenizer.json, got ${this.model?.type}.`
+                `Standalone tokenizer currently expects BPE tokenizer.json, got ${model?.type}.`
             );
         }
 
-        this.vocab = new Map(Object.entries(this.model.vocab));
+        this.vocab = new Map();
         this.idToToken = [];
 
-        for (const [token, id] of this.vocab) {
+        for (const token of Object.keys(model.vocab)) {
+            const id = model.vocab[token];
+            this.vocab.set(token, id);
             this.idToToken[Number(id)] = token;
         }
 
-        this.mergeRanks = new Map();
+        const merges = model.merges ?? [];
+        this.compactMerges = compactMergeRanks(
+            merges,
+            this.vocab,
+            this.idToToken,
+            tokenizerJson.added_tokens ?? []
+        );
+        this.mergeRanks = this.compactMerges ?? new Map();
 
-        const merges = this.model.merges ?? [];
+        if (!this.compactMerges) {
+            for (let rank = 0; rank < merges.length; rank++) {
+                const item = merges[rank];
+                const pair = Array.isArray(item) ? item : String(item).split(" ");
 
-        for (let rank = 0; rank < merges.length; rank++) {
-            const item = merges[rank];
-            const pair = Array.isArray(item) ? item : String(item).split(" ");
-
-            if (pair.length >= 2) {
-                this.mergeRanks.set(
-                    pair[0] + "\u0000" + pair[1],
-                    {
-                        rank,
-                        result: pair[0] + pair[1],
-                    }
-                );
+                if (pair.length >= 2) {
+                    this.mergeRanks.set(
+                        pair[0] + "\u0000" + pair[1],
+                        {
+                            rank,
+                            result: pair[0] + pair[1],
+                        }
+                    );
+                }
             }
         }
 
-        this.unkToken = this.model.unk_token ?? tokenizerConfig.unk_token ?? "<unk>";
+        this.unkToken = model.unk_token ?? tokenizerConfig.unk_token ?? "<unk>";
         this.unkId = Number(this.vocab.get(this.unkToken) ?? 3);
-        this.byteFallback = Boolean(this.model.byte_fallback);
-        this.ignoreMerges = Boolean(this.model.ignore_merges);
+        this.byteFallback = Boolean(model.byte_fallback);
+        this.ignoreMerges = Boolean(model.ignore_merges);
 
         this.addedTokens = (tokenizerJson.added_tokens ?? []).map(item => ({
             ...item,
@@ -518,13 +627,46 @@ export class Gemma4Tokenizer {
             return symbols.map(symbol => Number(this.vocab.get(symbol) ?? this.unkId));
         }
 
+        if (this.compactMerges) {
+            const ids = symbols.map(symbol => this.vocab.get(symbol));
+
+            if (ids.every(id => id !== undefined)) {
+                while (ids.length > 1) {
+                    let bestIndex = -1;
+                    let bestRank = Infinity;
+
+                    for (let i = 0; i < ids.length - 1; i++) {
+                        const rank = this.compactMerges.rank(ids[i], ids[i + 1]);
+
+                        if (rank !== undefined && rank < bestRank) {
+                            bestRank = rank;
+                            bestIndex = i;
+                        }
+                    }
+
+                    if (bestIndex < 0) break;
+
+                    const merged = this.idToToken[ids[bestIndex]] +
+                        this.idToToken[ids[bestIndex + 1]];
+                    ids.splice(bestIndex, 2, this.vocab.get(merged));
+                }
+
+                return ids;
+            }
+        }
+
         while (symbols.length > 1) {
             let bestIndex = -1;
             let bestRank = Infinity;
             let bestResult = null;
 
             for (let i = 0; i < symbols.length - 1; i++) {
-                const merge = this.mergeRanks.get(symbols[i] + "\u0000" + symbols[i + 1]);
+                const left = symbols[i];
+                const right = symbols[i + 1];
+                const rank = this.compactMerges?.rank(this.vocab.get(left), this.vocab.get(right));
+                const merge = this.compactMerges
+                    ? (rank === undefined ? undefined : { rank, result: left + right })
+                    : this.mergeRanks.get(left + "\u0000" + right);
 
                 if (merge && merge.rank < bestRank) {
                     bestRank = merge.rank;
@@ -818,6 +960,8 @@ export class Gemma4Tokenizer {
             modelType: this.model.type,
             vocabSize: this.vocab.size,
             merges: this.mergeRanks.size,
+            mergeStorage: this.compactMerges ? "compact-id-table" : "legacy-map",
+            mergeTableBytes: this.compactMerges?.bytes ?? null,
             byteFallback: this.byteFallback,
             pretokenizers: this.pretokenizers.map(item => item.type),
             decoders: this.decoders.map(item => item.type),
